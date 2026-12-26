@@ -195,6 +195,7 @@ def _db():
 def init_store():
     _ensure_dirs()
     with _db() as c:
+        existing_notify_cols = {r[1] for r in c.execute("PRAGMA table_info(notify_config)").fetchall()}
         c.executescript(
             """
             CREATE TABLE IF NOT EXISTS destinations (
@@ -261,6 +262,7 @@ def init_store():
                 id INTEGER PRIMARY KEY CHECK (id = 1),
                 enabled INTEGER NOT NULL DEFAULT 1,
                 notify_success INTEGER NOT NULL DEFAULT 0,
+                smtp_source TEXT NOT NULL DEFAULT 'system',
                 smtp_host TEXT NOT NULL DEFAULT '',
                 smtp_port INTEGER NOT NULL DEFAULT 587,
                 smtp_security TEXT NOT NULL DEFAULT 'starttls',
@@ -304,6 +306,12 @@ def init_store():
             ("output", "output TEXT NOT NULL DEFAULT ''"),
             ("finished_at", "finished_at TEXT NOT NULL DEFAULT ''"),
         ])
+        if existing_notify_cols and "smtp_source" not in existing_notify_cols:
+            # 旧版本只有独立 SMTP 配置；已填过 SMTP 的保留为自定义，未填过的默认跟随系统。
+            _ensure_columns(c, "notify_config", [
+                ("smtp_source", "smtp_source TEXT NOT NULL DEFAULT 'system'"),
+            ])
+            c.execute("UPDATE notify_config SET smtp_source='custom' WHERE trim(smtp_host) <> ''")
 
 
 def _ensure_columns(conn, table, columns):

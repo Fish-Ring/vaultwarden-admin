@@ -152,6 +152,70 @@ class BackupRound2Test(_BackupIsolatedTest):
         self.assertEqual(sent["login"], ("u", "smtp-secret"))
         self.assertIn("a@example.test", sent["to"])
 
+    def test_notify_system_smtp_reuse_without_storing_password(self):
+        from backup_core import notify as notify_mod
+        old = notify_mod._system_smtp_resolver
+        backup.set_system_smtp_resolver(lambda: {
+            "smtp_host": "smtp.system.test", "smtp_port": 465,
+            "smtp_security": "force_tls", "smtp_username": "sysuser",
+            "smtp_password": "system-secret", "smtp_from": "sys@example.test",
+        })
+        self.addCleanup(backup.set_system_smtp_resolver, old)
+        pub = backup.save_notify_config({
+            "enabled": True, "notify_success": False, "smtp_source": "system",
+            "smtp_to": "ops@example.test", "webhook_url": "",
+        })
+        self.assertEqual(pub["smtp_source"], "system")
+        self.assertTrue(pub["system_smtp"]["available"])
+        self.assertEqual(pub["system_smtp"]["host"], "smtp.system.test")
+        self.assertEqual(pub["system_smtp"]["port"], 465)
+        self.assertEqual(pub["system_smtp"]["security"], "ssl")
+        self.assertNotIn("smtp_password", pub)
+        self.assertNotIn("system-secret", str(pub))
+        with backup._db() as c:
+            row = c.execute("SELECT smtp_host, smtp_password FROM notify_config WHERE id=1").fetchone()
+        self.assertEqual(row["smtp_host"], "")
+        self.assertEqual(row["smtp_password"], "")
+
+        sent = {}
+
+        class FakeSMTPSSL:
+            def __init__(self, host, port, timeout=None, context=None):
+                sent["host"] = host
+                sent["port"] = port
+            def login(self, u, p):
+                sent["login"] = (u, p)
+            def send_message(self, msg):
+                sent["to"] = msg["To"]
+            def quit(self):
+                pass
+
+        with mock.patch.object(smtplib, "SMTP_SSL", FakeSMTPSSL):
+            res = backup.send_backup_notification("subject", "body", force=True)
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(res["sent"], 1)
+        self.assertEqual(sent["host"], "smtp.system.test")
+        self.assertEqual(sent["port"], 465)
+        self.assertEqual(sent["login"], ("sysuser", "system-secret"))
+        self.assertIn("ops@example.test", sent["to"])
+
+    def test_notify_system_missing_keeps_webhook_working(self):
+        from backup_core import notify as notify_mod
+        old = notify_mod._system_smtp_resolver
+        backup.set_system_smtp_resolver(lambda: {})
+        self.addCleanup(backup.set_system_smtp_resolver, old)
+        backup.save_notify_config({
+            "enabled": True, "smtp_source": "system", "smtp_to": "ops@example.test",
+            "webhook_url": "https://hook.example.test/x",
+        })
+        with mock.patch.object(requests, "post") as post:
+            post.return_value = mock.Mock(status_code=204)
+            res = backup.send_backup_notification("s", "b", force=True)
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["sent"], 1)
+        self.assertTrue(any("系统 SMTP 未配置" in e for e in res["errors"]))
+        post.assert_called_once()
+
     def test_notify_webhook_and_invalid_config(self):
         backup.save_notify_config({"webhook_url": "https://hook.example.test/x", "enabled": True})
         with mock.patch.object(requests, "post") as post:

@@ -270,6 +270,22 @@ def _admin_html(path):
     return r.text
 
 
+def _load_system_smtp():
+    """读取 Vaultwarden 当前生效的 SMTP（含环境变量覆盖值；密码仅服务端使用）。"""
+    cfg = current_editable_config(_admin_html("/admin"))
+    return {
+        "smtp_host": str(cfg.get("smtp_host") or "").strip(),
+        "smtp_port": cfg.get("smtp_port"),
+        "smtp_security": cfg.get("smtp_security") or "starttls",
+        "smtp_username": str(cfg.get("smtp_username") or "").strip(),
+        "smtp_password": str(cfg.get("smtp_password") or ""),
+        "smtp_from": str(cfg.get("smtp_from") or "").strip(),
+    }
+
+
+backups.set_system_smtp_resolver(_load_system_smtp)
+
+
 class AdminError(Exception):
     def __init__(self, message, status=400):
         super().__init__(message)
@@ -1037,7 +1053,7 @@ def api_backup_notify_save():
     def run():
         d = request.get_json(silent=True) or {}
         cfg = backups.save_notify_config(d)
-        audit("backup.notify.save", detail=f"enabled={cfg.get('enabled')} smtp={bool(cfg.get('smtp_host'))} webhook={bool(cfg.get('webhook_url'))}")
+        audit("backup.notify.save", detail=f"enabled={cfg.get('enabled')} smtp_source={cfg.get('smtp_source')} webhook={bool(cfg.get('webhook_url'))}")
         return jsonify(ok=True, config=cfg)
     return _handle_api(run)
 

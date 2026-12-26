@@ -130,7 +130,7 @@ curl -fsS http://127.0.0.1:8090/healthz
   - 计划：手动 / 每日 / 每周 / 间隔小时，保留份数 / 天数，调度租约与漏跑补跑。
   - 加密：可选 AES-256-GCM 流式加密（`VWBK2`，兼容旧 `VWBK1`）；支持恢复密钥导出和独立离线工具 `vw-decrypt`。
   - 上传与恢复：上传后校验远端大小并重试；大文件默认 8 MiB 分块；暂存校验后一键恢复，恢复前保留旧数据，失败自动回滚。
-  - 通知：SMTP / Webhook，失败 / 部分失败 / 成功可通知并支持测试。
+  - 通知：默认复用 Vaultwarden 系统 SMTP，也可单独配置自定义 SMTP；支持 Webhook、失败 / 部分失败 / 成功通知与测试。
 
 ## 备份与离线恢复
 
@@ -171,7 +171,7 @@ docker run --rm \
   vaultwarden-admin:test -m unittest discover -s tests -v
 ```
 
-共 34 项 `unittest`，覆盖加密解密、归档安全、离线解密、会话与限流、恢复状态协调、2FA challenge、审计日志、分块上传、通知、调度租约、配置密钥迁移、上传校验重试与 WebDAV HEAD 回退等。
+共 36 项 `unittest`，覆盖加密解密、归档安全、离线解密、会话与限流、恢复状态协调、2FA challenge、审计日志、分块上传、通知与系统 SMTP 复用、调度租约、配置密钥迁移、上传校验重试与 WebDAV HEAD 回退等。
 
 ## API 概览
 

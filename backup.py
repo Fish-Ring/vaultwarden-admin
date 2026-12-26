@@ -28,6 +28,7 @@ from backup_core.crypto import (
 
 from backup_core.notify import (
     NOTIFY_DEFAULTS, get_notify_config, public_notify_config, save_notify_config,
+    set_system_smtp_resolver, resolve_system_smtp,
     _send_notify_email, _send_notify_webhook, send_backup_notification, notify_backup_result,
 )
 

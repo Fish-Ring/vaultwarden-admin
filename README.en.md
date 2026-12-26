@@ -130,7 +130,7 @@ Optional backup, upload, scheduler, and timeout variables with defaults are docu
   - Schedules: manual / daily / weekly / hourly interval, retention by count and days, SQLite lease and downtime catch-up.
   - Encryption: optional streaming AES-256-GCM (`VWBK2`, compatible with legacy `VWBK1`), exportable recovery key, standalone offline `vw-decrypt`.
   - Upload & restore: verify remote size and retry; 8 MiB chunked uploads by default; staged validation then one-click restore with pre-restore copy and automatic rollback on failure.
-  - Notifications: SMTP / Webhook for failure, partial failure, and success, with a test action.
+  - Notifications: reuses Vaultwarden system SMTP by default or uses a custom SMTP config; Webhook plus failure, partial failure, and success notifications with a test action.
 
 ## Backup and offline restore
 
@@ -171,7 +171,7 @@ docker run --rm \
   vaultwarden-admin:test -m unittest discover -s tests -v
 ```
 
-34 `unittest` tests cover encryption/decryption, archive safety, offline decryption, sessions and rate limiting, restore state reconciliation, 2FA challenges, audit logging, chunked uploads, notifications, scheduler leases, config key migration, upload verification/retry, and WebDAV HEAD fallback.
+36 `unittest` tests cover encryption/decryption, archive safety, offline decryption, sessions and rate limiting, restore state reconciliation, 2FA challenges, audit logging, chunked uploads, notifications and system SMTP reuse, scheduler leases, config key migration, upload verification/retry, and WebDAV HEAD fallback.
 
 ## API overview
 

@@ -1094,11 +1094,27 @@ export function uploadBackupFileChunked(file, passphrase, onProgress) {
 
 export function openNotifyModal() {
   var cfg = (backupData().notify) || {};
+  var sys = cfg.system_smtp || {};
+  var source = cfg.smtp_source === 'custom' ? 'custom' : 'system';
   function val(k) { return cfg[k] == null ? '' : String(cfg[k]); }
   function secOpts(sel) {
     return ['starttls', 'ssl', 'none'].map(function (s) {
       return '<option value="' + s + '"' + (sel === s ? ' selected' : '') + '>' + esc(t('backup.notify.sec.' + s)) + '</option>';
     }).join('');
+  }
+  function systemHtml() {
+    var missing = !sys.error || sys.error === '系统 SMTP 未配置';
+    if (sys.available) {
+      var secLabel = t('backup.notify.sec.' + (sys.security || 'starttls'));
+      return '<div class="field-hint">' + esc(t('backup.notify.systemSummary', {
+        host: sys.host || '',
+        port: sys.port == null ? '' : sys.port,
+        security: secLabel,
+        from: sys.from || t('backup.notify.systemNoFrom')
+      })) + '</div>';
+    }
+    var msg = missing ? t('backup.notify.systemMissing') : t('backup.notify.systemError', { msg: sys.error });
+    return '<div class="field-hint" style="color:#cf1322">' + esc(msg) + '</div>';
   }
   openModal({
     title: t('backup.notify.title'),
@@ -1113,24 +1129,45 @@ export function openNotifyModal() {
       '</div>' +
       '<div class="field"><label class="field-label">' + esc(t('backup.notify.webhook')) + '</label>' +
       '<input class="input" id="nt-webhook" style="width:100%" value="' + esc(val('webhook_url')) + '" placeholder="https://example.com/hook"></div>' +
-      '<div class="field-row" style="max-width:520px"><div class="field" style="flex:2"><label class="field-label">' + esc(t('backup.notify.smtpHost')) + '</label>' +
-      '<input class="input" id="nt-smtp-host" value="' + esc(val('smtp_host')) + '" placeholder="smtp.example.com"></div>' +
-      '<div class="field" style="flex:1"><label class="field-label">' + esc(t('backup.notify.smtpPort')) + '</label>' +
-      '<input class="input" id="nt-smtp-port" type="number" value="' + esc(val('smtp_port') || '587') + '"></div>' +
-      '<div class="field" style="flex:1"><label class="field-label">' + esc(t('backup.notify.smtpSecurity')) + '</label>' +
-      '<select class="select" id="nt-smtp-sec" style="width:100%">' + secOpts(val('smtp_security') || 'starttls') + '</select></div></div>' +
-      '<div class="field-row" style="max-width:520px"><div class="field" style="flex:1"><label class="field-label">' + esc(t('backup.notify.smtpUser')) + '</label>' +
-      '<input class="input" id="nt-smtp-user" value="' + esc(val('smtp_username')) + '" autocomplete="off"></div>' +
-      '<div class="field" style="flex:1"><label class="field-label">' + esc(t('backup.notify.smtpPass')) + '</label>' +
-      '<input class="input" id="nt-smtp-pass" type="password" value="" autocomplete="new-password" placeholder="' + esc(cfg.has_smtp_password ? t('backup.notify.smtpPassKeep') : '') + '"></div></div>' +
-      '<div class="field-row" style="max-width:520px"><div class="field" style="flex:1"><label class="field-label">' + esc(t('backup.notify.smtpFrom')) + '</label>' +
-      '<input class="input" id="nt-smtp-from" value="' + esc(val('smtp_from')) + '" placeholder="Vaultwarden <vw@example.com>"></div>' +
-      '<div class="field" style="flex:2"><label class="field-label">' + esc(t('backup.notify.smtpTo')) + '</label>' +
-      '<input class="input" id="nt-smtp-to" value="' + esc(val('smtp_to')) + '" placeholder="you@example.com"></div></div>' +
+      '<div class="field"><label class="field-label">' + esc(t('backup.notify.source')) + '</label>' +
+        '<div class="segmented" id="nt-smtp-source">' +
+          '<button type="button" data-source="system" class="' + (source === 'system' ? 'active' : '') + '">' + esc(t('backup.notify.sourceSystem')) + '</button>' +
+          '<button type="button" data-source="custom" class="' + (source === 'custom' ? 'active' : '') + '">' + esc(t('backup.notify.sourceCustom')) + '</button>' +
+        '</div>' +
+      '</div>' +
+      '<div id="nt-system-smtp" style="margin-bottom:10px' + (source === 'system' ? '' : ';display:none') + '">' + systemHtml() + '</div>' +
+      '<div id="nt-custom-smtp" style="' + (source === 'custom' ? '' : 'display:none') + '">' +
+        '<div class="field-row" style="max-width:520px"><div class="field" style="flex:2"><label class="field-label">' + esc(t('backup.notify.smtpHost')) + '</label>' +
+        '<input class="input" id="nt-smtp-host" value="' + esc(val('smtp_host')) + '" placeholder="smtp.example.com"></div>' +
+        '<div class="field" style="flex:1"><label class="field-label">' + esc(t('backup.notify.smtpPort')) + '</label>' +
+        '<input class="input" id="nt-smtp-port" type="number" value="' + esc(val('smtp_port') || '587') + '"></div>' +
+        '<div class="field" style="flex:1"><label class="field-label">' + esc(t('backup.notify.smtpSecurity')) + '</label>' +
+        '<select class="select" id="nt-smtp-sec" style="width:100%">' + secOpts(val('smtp_security') || 'starttls') + '</select></div></div>' +
+        '<div class="field-row" style="max-width:520px"><div class="field" style="flex:1"><label class="field-label">' + esc(t('backup.notify.smtpUser')) + '</label>' +
+        '<input class="input" id="nt-smtp-user" value="' + esc(val('smtp_username')) + '" autocomplete="off"></div>' +
+        '<div class="field" style="flex:1"><label class="field-label">' + esc(t('backup.notify.smtpPass')) + '</label>' +
+        '<input class="input" id="nt-smtp-pass" type="password" value="" autocomplete="new-password" placeholder="' + esc(cfg.has_smtp_password ? t('backup.notify.smtpPassKeep') : '') + '"></div></div>' +
+        '<div class="field" style="max-width:520px"><label class="field-label">' + esc(t('backup.notify.smtpFrom')) + '</label>' +
+        '<input class="input" id="nt-smtp-from" value="' + esc(val('smtp_from')) + '" placeholder="Vaultwarden <vw@example.com>"></div>' +
+      '</div>' +
+      '<div class="field" style="max-width:520px"><label class="field-label">' + esc(t('backup.notify.smtpTo')) + '</label>' +
+      '<input class="input" id="nt-smtp-to" value="' + esc(val('smtp_to')) + '" placeholder="you@example.com"></div>' +
       '<div class="card-extra" style="justify-content:flex-start">' +
         '<button type="button" class="btn btn-sm" id="nt-test">' + esc(t('backup.notify.test')) + '</button>' +
       '</div>',
     onMount: function (ctx) {
+      var srcWrap = ctx.modal.querySelector('#nt-smtp-source');
+      function applySource(v) {
+        source = v;
+        Array.prototype.forEach.call(srcWrap.querySelectorAll('button'), function (btn) {
+          btn.classList.toggle('active', btn.getAttribute('data-source') === v);
+        });
+        ctx.modal.querySelector('#nt-system-smtp').style.display = v === 'system' ? '' : 'none';
+        ctx.modal.querySelector('#nt-custom-smtp').style.display = v === 'custom' ? '' : 'none';
+      }
+      Array.prototype.forEach.call(srcWrap.querySelectorAll('button'), function (btn) {
+        btn.addEventListener('click', function () { applySource(btn.getAttribute('data-source')); });
+      });
       var testBtn = ctx.modal.querySelector('#nt-test');
       testBtn.addEventListener('click', function () {
         var old = testBtn.textContent;
@@ -1152,15 +1189,18 @@ export function openNotifyModal() {
         enabled: m.querySelector('#nt-enabled').checked,
         notify_success: m.querySelector('#nt-success').checked,
         webhook_url: m.querySelector('#nt-webhook').value.trim(),
-        smtp_host: m.querySelector('#nt-smtp-host').value.trim(),
-        smtp_port: parseInt(m.querySelector('#nt-smtp-port').value, 10) || 587,
-        smtp_security: m.querySelector('#nt-smtp-sec').value,
-        smtp_username: m.querySelector('#nt-smtp-user').value.trim(),
-        smtp_from: m.querySelector('#nt-smtp-from').value.trim(),
+        smtp_source: source,
         smtp_to: m.querySelector('#nt-smtp-to').value.trim()
       };
-      var pw = m.querySelector('#nt-smtp-pass').value;
-      if (pw) payload.smtp_password = pw;
+      if (source === 'custom') {
+        payload.smtp_host = m.querySelector('#nt-smtp-host').value.trim();
+        payload.smtp_port = parseInt(m.querySelector('#nt-smtp-port').value, 10) || 587;
+        payload.smtp_security = m.querySelector('#nt-smtp-sec').value;
+        payload.smtp_username = m.querySelector('#nt-smtp-user').value.trim();
+        payload.smtp_from = m.querySelector('#nt-smtp-from').value.trim();
+        var pw = m.querySelector('#nt-smtp-pass').value;
+        if (pw) payload.smtp_password = pw;
+      }
       return api('/backups/notify', { method: 'POST', body: payload }).then(function (r) {
         if (!state.cache.backups) state.cache.backups = {};
         state.cache.backups.notify = r.config || {};
