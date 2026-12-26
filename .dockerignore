@@ -2,10 +2,16 @@
 .gitignore
 .env
 .env.*
+gateway.env
+vaultwarden.env
+restore-helper.env
 *.md
 LICENSE
 SECURITY.md
 data/
+backups/
+config-backups/
+.github/
 deploy/
 tests/
 tmp/

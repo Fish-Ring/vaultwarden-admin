@@ -6,7 +6,7 @@ Requires=docker.service
 
 [Service]
 Type=simple
-EnvironmentFile=/opt/vw-admin-gateway/restore-helper.env
+EnvironmentFile=/opt/vaultwarden-admin/restore-helper.env
 ExecStart=/usr/bin/python3 /usr/local/sbin/vw-restore-helper
 Restart=on-failure
 RestartSec=3

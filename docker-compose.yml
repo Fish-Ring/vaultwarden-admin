@@ -1,11 +1,35 @@
 services:
+  vaultwarden:
+    image: vaultwarden/server:1.38.0-alpine@sha256:2a74f1a9c84a5c51a516e506628b0ceadc4b86d59612857a724f4a0f91aa9707
+    container_name: vaultwarden
+    restart: unless-stopped
+    env_file:
+      - vaultwarden.env
+    volumes:
+      - ./data/vaultwarden:/data
+    ports:
+      - "127.0.0.1:8080:80"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsSL http://localhost:80/alive || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
   vw-admin-gateway:
+    image: ghcr.io/fish-ring/vaultwarden-admin:latest
     build: .
-    image: vaultwarden-admin:latest
     container_name: vw-admin-gateway
     restart: unless-stopped
-    # Keep in sync with the owner of the mounted Vaultwarden data directory.
-    # The official Vaultwarden image stores data as www (1000:1000).
+    depends_on:
+      vaultwarden:
+        condition: service_healthy
+    # Keep in sync with the owner of ./data/vaultwarden (official image uses www 1000:1000).
     user: "1000:1000"
     network_mode: host            # reaches Vaultwarden on 127.0.0.1:8080 and listens on 127.0.0.1:8090
     read_only: true
@@ -19,9 +43,9 @@ services:
       - .env
     volumes:
       # SQLite snapshot needs WAL/SHM access, so mount the data directory read-write.
-      - /opt/vaultwarden/data:/vw-data:rw
-      - /opt/backups/vaultwarden:/backups
-      - /opt/vw-admin-gateway/data:/app/data
+      - ./data/vaultwarden:/vw-data:rw
+      - ./backups:/backups
+      - ./data/gateway:/app/data
     logging:
       driver: json-file
       options:

@@ -17,7 +17,7 @@ import time
 import traceback
 from datetime import datetime, timezone
 
-STAGE_ROOT = "/opt/vw-admin-gateway/data/restore"
+STAGE_ROOT = os.environ.get("VW_STAGE_ROOT", "/opt/vw-admin-gateway/data/restore")
 SOCKET_PATH = os.environ.get("RESTORE_HELPER_SOCKET", "/opt/vw-admin-gateway/data/restore-helper/helper.sock")
 STATE_PATH = os.environ.get("RESTORE_HELPER_STATE", "/opt/vw-admin-gateway/data/restore-helper/last-result.json")
 SCRIPT = os.environ.get("VW_RESTORE_SCRIPT", "/usr/local/sbin/vw-restore")

@@ -5,7 +5,7 @@
 #   vw-decrypt decrypt vaultwarden-full-xxxx.tar.gz.enc -o /tmp/backup.tar.gz --key-file vw-backup-recovery-key.txt
 #   vw-decrypt extract vaultwarden-full-xxxx.tar.gz.enc -o ./restored-data --key-file vw-backup-recovery-key.txt
 set -euo pipefail
-IMAGE="${VW_DECRYPT_IMAGE:-vaultwarden-admin:latest}"
+IMAGE="${VW_DECRYPT_IMAGE:-ghcr.io/fish-ring/vaultwarden-admin:latest}"
 if ! command -v docker >/dev/null 2>&1; then
   echo "需要 docker，或直接使用 python3 + cryptography 运行 vw-decrypt.py" >&2
   exit 2

@@ -2,8 +2,12 @@
 .env
 .env.*
 !.env.example
-data/
+gateway.env
+vaultwarden.env
 restore-helper.env
+data/
+backups/
+config-backups/
 *.key
 *.pem
 *.sqlite3

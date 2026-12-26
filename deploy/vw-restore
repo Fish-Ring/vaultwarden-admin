@@ -6,11 +6,14 @@
 set -euo pipefail
 
 STAGED="${1:-}"
-DATA_DIR="/opt/vaultwarden/data"
-COMPOSE_DIR="/opt/vaultwarden"
-SAFETY_DIR="/root/backups/vw-restores"
-HEALTH_URL="http://127.0.0.1:8080/alive"
-STAGE_ROOT="/opt/vw-admin-gateway/data/restore"
+# Defaults match the standalone gateway layout (/opt/vaultwarden + /opt/vw-admin-gateway).
+# The bundled Compose stack writes VW_* overrides to restore-helper.env.
+DATA_DIR="${VW_DATA_DIR_HOST:-/opt/vaultwarden/data}"
+COMPOSE_DIR="${VW_COMPOSE_DIR:-/opt/vaultwarden}"
+SAFETY_DIR="${VW_SAFETY_DIR:-/root/backups/vw-restores}"
+HEALTH_URL="${VW_HEALTH_URL:-http://127.0.0.1:8080/alive}"
+STAGE_ROOT="${VW_STAGE_ROOT:-/opt/vw-admin-gateway/data/restore}"
+STACK_DATA_DIR="$(dirname "$DATA_DIR")"
 STAGE_TMP=""
 
 cleanup() {
@@ -168,8 +171,8 @@ rollback_full() {
 }
 
 restore_full() {
-  STAGE_TMP="/opt/vaultwarden/.vw-restore-$TS"
-  local OLD_DIR="/opt/vaultwarden/data.before-restore-$TS"
+  STAGE_TMP="$STACK_DATA_DIR/.vw-restore-$TS"
+  local OLD_DIR="$STACK_DATA_DIR/data.before-restore-$TS"
   local SAFETY_FULL="$SAFETY_DIR/data-before-restore-$TS"
   local TMP_DB="$STAGE_TMP/data/db.sqlite3"
 
@@ -299,7 +302,7 @@ PY
     rollback_full "$OLD_DIR"
     exit 1
   fi
-  chown root:root "$DATA_DIR" 2>/dev/null || true
+  chown 1000:1000 "$DATA_DIR" 2>/dev/null || true
   chmod 700 "$DATA_DIR"
 
   echo "[5/7] 启动 Vaultwarden ..."
