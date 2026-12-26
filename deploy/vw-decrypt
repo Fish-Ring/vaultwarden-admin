@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# 离线解密/解包 Vaultwarden 备份（通过本地网关镜像运行 vw-decrypt.py，不依赖管理后台运行）
+# 用法（请先 cd 到备份文件所在目录，或把文件/密钥放在当前目录下）：
+#   vw-decrypt info vaultwarden-full-xxxx.tar.gz.enc
+#   vw-decrypt decrypt vaultwarden-full-xxxx.tar.gz.enc -o /tmp/backup.tar.gz --key-file vw-backup-recovery-key.txt
+#   vw-decrypt extract vaultwarden-full-xxxx.tar.gz.enc -o ./restored-data --key-file vw-backup-recovery-key.txt
+set -euo pipefail
+IMAGE="${VW_DECRYPT_IMAGE:-vaultwarden-admin:latest}"
+if ! command -v docker >/dev/null 2>&1; then
+  echo "需要 docker，或直接使用 python3 + cryptography 运行 vw-decrypt.py" >&2
+  exit 2
+fi
+exec docker run --rm -i --user "$(id -u):$(id -g)" ${VW_BACKUP_KEY:+-e VW_BACKUP_KEY} \
+  -v "$PWD:/work" -w /work "$IMAGE" python /app/vw-decrypt.py "$@"

@@ -1,0 +1,334 @@
+#!/usr/bin/env bash
+# Vaultwarden 恢复脚本（宿主机 root 执行；由 vw-restore-helper 或手动 sudo 调用）
+# 用法：sudo vw-restore /opt/vw-admin-gateway/data/restore/<staged>.sqlite3
+#       sudo vw-restore /opt/vw-admin-gateway/data/restore/<staged>.tar.gz
+# 流程：校验暂存文件 -> 保护当前数据 -> 停 Vaultwarden -> 替换 -> 启动并健康检查；失败自动回滚。
+set -euo pipefail
+
+STAGED="${1:-}"
+DATA_DIR="/opt/vaultwarden/data"
+COMPOSE_DIR="/opt/vaultwarden"
+SAFETY_DIR="/root/backups/vw-restores"
+HEALTH_URL="http://127.0.0.1:8080/alive"
+STAGE_ROOT="/opt/vw-admin-gateway/data/restore"
+STAGE_TMP=""
+
+cleanup() {
+  if [[ -n "${STAGE_TMP:-}" && -d "$STAGE_TMP" ]]; then
+    rm -rf "$STAGE_TMP" || true
+  fi
+}
+trap cleanup EXIT
+
+if [[ "${EUID:-$(id -u)}" -ne 0 ]]; then
+  echo "请使用 root 或 sudo 运行此脚本" >&2
+  exit 1
+fi
+if [[ -z "$STAGED" ]]; then
+  echo "用法: sudo vw-restore '$STAGE_ROOT/<file>.sqlite3|.tar.gz'" >&2
+  exit 1
+fi
+case "$STAGED" in
+  "$STAGE_ROOT"/*.sqlite3|"$STAGE_ROOT"/*.tar.gz) ;;
+  *) echo "暂存文件必须位于 $STAGE_ROOT 下且为 .sqlite3 或 .tar.gz" >&2; exit 1 ;;
+esac
+if [[ ! -f "$STAGED" ]]; then
+  echo "找不到暂存文件：$STAGED" >&2
+  exit 1
+fi
+if [[ ! -d "$DATA_DIR" ]]; then
+  echo "找不到当前数据目录：$DATA_DIR" >&2
+  exit 1
+fi
+if ! command -v python3 >/dev/null 2>&1; then
+  echo "需要 python3 来校验/快照数据" >&2
+  exit 1
+fi
+
+mkdir -p "$SAFETY_DIR"
+chmod 700 "$SAFETY_DIR"
+TS="$(date +%Y%m%d-%H%M%S)"
+
+wait_health() {
+  local max="${1:-45}"
+  local i
+  for i in $(seq 1 "$max"); do
+    if curl -fsS "$HEALTH_URL" >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 1
+  done
+  return 1
+}
+
+find_valid_db() {
+  local p="$1"
+  python3 - "$p" <<'PY'
+import sqlite3, sys
+p = sys.argv[1]
+with open(p, "rb") as f:
+    if f.read(16) != b"SQLite format 3\x00":
+        raise SystemExit("不是有效的 SQLite 数据库")
+con = sqlite3.connect("file:" + p + "?mode=ro", uri=True)
+try:
+    chk = con.execute("PRAGMA integrity_check").fetchone()
+    if not chk or str(chk[0]).lower() != "ok":
+        raise SystemExit(f"SQLite integrity_check 失败: {chk[0] if chk else 'unknown'}")
+    tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+    missing = [t for t in ("users", "ciphers") if t not in tables]
+    if missing:
+        raise SystemExit("缺少关键表: " + ", ".join(missing))
+finally:
+    con.close()
+PY
+}
+
+restore_db() {
+  local SAFETY="$SAFETY_DIR/db-before-restore-$TS.sqlite3"
+
+  echo "[1/6] 校验暂存 SQLite 文件..."
+  find_valid_db "$STAGED"
+  echo "校验通过"
+
+  echo "[2/6] 在线快照当前数据库到 $SAFETY ..."
+  python3 - "$DATA_DIR/db.sqlite3" "$SAFETY" <<'PY'
+import sqlite3, sys
+src = sqlite3.connect(sys.argv[1], timeout=30)
+src.execute("PRAGMA busy_timeout=30000")
+dst = sqlite3.connect(sys.argv[2])
+try:
+    src.backup(dst)
+    dst.commit()
+    dst.execute("PRAGMA journal_mode=DELETE")
+    dst.commit()
+finally:
+    dst.close()
+    src.close()
+PY
+  chmod 600 "$SAFETY"
+
+  echo "[3/6] 停止 Vaultwarden ..."
+  cd "$COMPOSE_DIR"
+  docker compose stop vaultwarden
+
+  echo "[4/6] 替换数据库并清理 WAL/SHM ..."
+  cp "$STAGED" "$DATA_DIR/db.sqlite3.restore-new"
+  chmod 600 "$DATA_DIR/db.sqlite3.restore-new"
+  if id www >/dev/null 2>&1; then
+    chown www:www "$DATA_DIR/db.sqlite3.restore-new" || true
+  fi
+  mv -f "$DATA_DIR/db.sqlite3.restore-new" "$DATA_DIR/db.sqlite3"
+  rm -f "$DATA_DIR/db.sqlite3-wal" "$DATA_DIR/db.sqlite3-shm" "$DATA_DIR/db.sqlite3-journal"
+
+  echo "[5/6] 启动 Vaultwarden ..."
+  if ! docker compose up -d vaultwarden; then
+    echo "启动失败，正在回滚..." >&2
+    cp "$SAFETY" "$DATA_DIR/db.sqlite3.rollback"
+    chmod 600 "$DATA_DIR/db.sqlite3.rollback"
+    if id www >/dev/null 2>&1; then chown www:www "$DATA_DIR/db.sqlite3.rollback" || true; fi
+    mv -f "$DATA_DIR/db.sqlite3.rollback" "$DATA_DIR/db.sqlite3"
+    rm -f "$DATA_DIR/db.sqlite3-wal" "$DATA_DIR/db.sqlite3-shm" "$DATA_DIR/db.sqlite3-journal"
+    docker compose up -d vaultwarden || true
+    exit 1
+  fi
+
+  echo "[6/6] 等待健康检查 $HEALTH_URL ..."
+  if wait_health 30; then
+    echo "恢复成功，Vaultwarden 健康检查通过。"
+    echo "恢复前数据库快照：$SAFETY"
+    echo "暂存文件仍保留：$STAGED（可在后台恢复暂存里删除记录）"
+    exit 0
+  fi
+
+  echo "恢复后健康检查失败，正在自动回滚到恢复前快照..." >&2
+  docker compose stop vaultwarden || true
+  cp "$SAFETY" "$DATA_DIR/db.sqlite3.rollback"
+  chmod 600 "$DATA_DIR/db.sqlite3.rollback"
+  if id www >/dev/null 2>&1; then chown www:www "$DATA_DIR/db.sqlite3.rollback" || true; fi
+  mv -f "$DATA_DIR/db.sqlite3.rollback" "$DATA_DIR/db.sqlite3"
+  rm -f "$DATA_DIR/db.sqlite3-wal" "$DATA_DIR/db.sqlite3-shm" "$DATA_DIR/db.sqlite3-journal"
+  docker compose up -d vaultwarden || true
+  sleep 3
+  echo "已回滚到恢复前快照：$SAFETY" >&2
+  exit 1
+}
+
+rollback_full() {
+  local OLD_DIR="$1"
+  echo "恢复失败，正在回滚到原数据目录..." >&2
+  cd "$COMPOSE_DIR" || true
+  docker compose stop vaultwarden || true
+  if [[ -d "$OLD_DIR" ]]; then
+    rm -rf "$DATA_DIR" || true
+    mv "$OLD_DIR" "$DATA_DIR"
+  fi
+  docker compose up -d vaultwarden || true
+  sleep 3
+  echo "已回滚到原数据目录（若回滚异常请手动检查 $OLD_DIR）" >&2
+}
+
+restore_full() {
+  STAGE_TMP="/opt/vaultwarden/.vw-restore-$TS"
+  local OLD_DIR="/opt/vaultwarden/data.before-restore-$TS"
+  local SAFETY_FULL="$SAFETY_DIR/data-before-restore-$TS"
+  local TMP_DB="$STAGE_TMP/data/db.sqlite3"
+
+  echo "[1/7] 校验并解压完整备份 tar.gz ..."
+  python3 - "$STAGED" "$STAGE_TMP" <<'PY'
+import hashlib, json, os, shutil, sqlite3, sys, tarfile
+
+src, out_dir = sys.argv[1], sys.argv[2]
+MAX_MEMBERS = 200000
+MAX_TOTAL = 1024 * 1024 * 1024 * 1024
+os.makedirs(out_dir, exist_ok=True)
+base = os.path.abspath(out_dir)
+manifest = None
+db_sha_seen = None
+members = 0
+total = 0
+
+def safe_name(name):
+    if not name or name.startswith("/") or "\\" in name:
+        raise SystemExit("压缩包包含非法路径")
+    parts = [p for p in name.split("/") if p]
+    if not parts or any(p in (".", "..") for p in parts):
+        raise SystemExit("压缩包包含非法路径")
+    norm = "/".join(parts)
+    if norm != "manifest.json" and not norm.startswith("data/"):
+        raise SystemExit(f"压缩包包含未知路径：{norm}")
+    return norm
+
+try:
+    with tarfile.open(src, "r:gz") as tf:
+        for m in tf:
+            members += 1
+            if members > MAX_MEMBERS:
+                raise SystemExit("压缩包文件数量过多")
+            name = safe_name(m.name)
+            if m.isdir():
+                target = os.path.join(base, *name.split("/"))
+                os.makedirs(target, exist_ok=True)
+                continue
+            if not m.isfile():
+                raise SystemExit("压缩包包含不支持的文件类型（链接/设备等）")
+            total += max(0, int(m.size))
+            if total > MAX_TOTAL:
+                raise SystemExit("压缩包解压体积超过安全上限")
+            target = os.path.join(base, *name.split("/"))
+            if os.path.commonpath([base, os.path.abspath(target)]) != base:
+                raise SystemExit("压缩包路径越界")
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            f = tf.extractfile(m)
+            if f is None:
+                raise SystemExit("无法读取压缩包内容")
+            with open(target, "wb") as out:
+                while True:
+                    buf = f.read(1024 * 1024)
+                    if not buf:
+                        break
+                    out.write(buf)
+            try:
+                os.chmod(target, m.mode & 0o777)
+                os.chown(target, int(m.uid), int(m.gid))
+            except Exception:
+                pass
+            if name == "manifest.json":
+                with open(target, "r", encoding="utf-8") as mf:
+                    manifest = json.load(mf)
+            elif name == "data/db.sqlite3":
+                h = hashlib.sha256()
+                with open(target, "rb") as df:
+                    while True:
+                        b = df.read(1024 * 1024)
+                        if not b:
+                            break
+                        h.update(b)
+                db_sha_seen = h.hexdigest()
+except (tarfile.TarError, OSError, EOFError, ValueError) as e:
+    raise SystemExit(f"解压失败: {e}")
+
+if not isinstance(manifest, dict) or manifest.get("format") != "vaultwarden-full-backup" or int(manifest.get("version") or 0) != 1:
+    raise SystemExit("完整备份 manifest 缺失或格式错误")
+if not db_sha_seen or str(manifest.get("db_sha256") or "") != db_sha_seen:
+    raise SystemExit("完整备份数据库校验不一致")
+dbp = os.path.join(out_dir, "data", "db.sqlite3")
+if not os.path.isfile(dbp):
+    raise SystemExit("完整备份缺少 data/db.sqlite3")
+with open(dbp, "rb") as f:
+    if f.read(16) != b"SQLite format 3\x00":
+        raise SystemExit("备份数据库格式错误")
+con = sqlite3.connect("file:" + dbp + "?mode=ro", uri=True)
+try:
+    chk = con.execute("PRAGMA integrity_check").fetchone()
+    if not chk or str(chk[0]).lower() != "ok":
+        raise SystemExit(f"SQLite integrity_check 失败: {chk[0] if chk else 'unknown'}")
+    tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+    missing = [t for t in ("users", "ciphers") if t not in tables]
+    if missing:
+        raise SystemExit("缺少关键表: " + ", ".join(missing))
+finally:
+    con.close()
+PY
+  echo "校验通过"
+
+  echo "[2/7] 设置恢复目录权限 ..."
+  if [[ ! -d "$STAGE_TMP/data" || ! -f "$TMP_DB" ]]; then
+    echo "解压后的数据目录不完整" >&2
+    exit 1
+  fi
+  chown -R www:www "$STAGE_TMP/data" 2>/dev/null || true
+  chown root:root "$STAGE_TMP/data" 2>/dev/null || true
+  chmod 700 "$STAGE_TMP/data"
+  chmod 600 "$TMP_DB"
+  if id www >/dev/null 2>&1; then
+    chown www:www "$TMP_DB" || true
+  fi
+
+  echo "[3/7] 停止 Vaultwarden ..."
+  cd "$COMPOSE_DIR"
+  docker compose stop vaultwarden
+
+  echo "[4/7] 替换整个数据目录（保留旧目录用于回滚）..."
+  if ! mv "$DATA_DIR" "$OLD_DIR"; then
+    echo "移动原数据目录失败" >&2
+    rollback_full "$OLD_DIR"
+    exit 1
+  fi
+  if ! mv "$STAGE_TMP/data" "$DATA_DIR"; then
+    echo "替换数据目录失败" >&2
+    rollback_full "$OLD_DIR"
+    exit 1
+  fi
+  chown root:root "$DATA_DIR" 2>/dev/null || true
+  chmod 700 "$DATA_DIR"
+
+  echo "[5/7] 启动 Vaultwarden ..."
+  if ! docker compose up -d vaultwarden; then
+    rollback_full "$OLD_DIR"
+    exit 1
+  fi
+
+  echo "[6/7] 等待健康检查 $HEALTH_URL ..."
+  if ! wait_health 45; then
+    rollback_full "$OLD_DIR"
+    exit 1
+  fi
+
+  echo "[7/7] 保留恢复前完整数据副本 ..."
+  local FINAL_SAFETY="$SAFETY_FULL"
+  if mv "$OLD_DIR" "$SAFETY_FULL" 2>/dev/null; then
+    FINAL_SAFETY="$SAFETY_FULL"
+  else
+    FINAL_SAFETY="$OLD_DIR"
+  fi
+  echo "恢复成功，Vaultwarden 健康检查通过。"
+  echo "恢复前完整数据副本：$FINAL_SAFETY"
+  echo "暂存文件仍保留：$STAGED（可在后台恢复暂存里删除记录）"
+  exit 0
+}
+
+if [[ "$STAGED" == *.tar.gz ]]; then
+  restore_full
+else
+  restore_db
+fi

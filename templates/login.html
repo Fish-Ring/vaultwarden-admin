@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>{{ brand }} · 管理后台</title>
+<link rel="stylesheet" href="{{ base }}/assets/login.css?v={{ asset_version }}">
+</head>
+<body data-base="{{ base }}">
+  <div class="wrap">
+    <div class="card">
+      <div class="brand">
+        <div class="logo">{{ brand_short }}</div>
+        <h1>{{ brand }} 管理后台</h1>
+      </div>
+      <p class="sub">Vaultwarden 管理面板</p>
+      <div class="alert" id="err"></div>
+
+      <form id="step1" autocomplete="off">
+        <div class="field">
+          <label for="email">账号（邮箱）</label>
+          <input id="email" name="email" type="email" placeholder="邮箱" autocomplete="username" required />
+        </div>
+        <div class="field">
+          <label for="password">主密码</label>
+          <input id="password" name="password" type="password" placeholder="主密码" autocomplete="current-password" required />
+        </div>
+        <button class="primary" id="btn1" type="submit">登录</button>
+      </form>
+
+      <form id="step2" class="hidden" autocomplete="off">
+        <p class="tip">输入验证器中的 6 位验证码。</p>
+        <div class="field">
+          <label for="code">验证码</label>
+          <input id="code" name="code" inputmode="numeric" maxlength="6" placeholder="000000" autocomplete="one-time-code" required />
+        </div>
+        <button class="primary" id="btn2" type="submit">验证并登录</button>
+        <button class="link" id="back" type="button">← 返回上一步</button>
+      </form>
+
+    </div>
+  </div>
+  <script src="{{ base }}/assets/login.js?v={{ asset_version }}"></script>
+</body>
+</html>
