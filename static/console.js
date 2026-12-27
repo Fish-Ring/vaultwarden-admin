@@ -1,9 +1,80 @@
 import { $, BASE, debounce, errorHtml, esc, fmtTime, loadingHtml, router, state, t } from './console-core.js';
-import { api, renderShell, toast, updateMenuActive } from './console-ui.js';
+import { confirmModal, openModal, api, renderShell, toast, updateMenuActive } from './console-ui.js';
 import { loadDiagnostics, loadOrgs, loadOverview, loadSettings, loadUsers, renderDiagnostics, renderOrgs, renderOverview, renderSettings, renderUsers } from './console-pages.js';
 import { loadBackups, renderBackups } from './console-backups.js';
 
 /* ---------- 审计日志页面 ---------- */
+function showAuditSettings(cfg) {
+  cfg = cfg || {};
+  var customized = !!cfg.customized;
+  var exportChecked = cfg.export_before_prune !== false;
+  openModal({
+    title: t('audit.settings.title'),
+    okText: t('common.save'),
+    okBusyText: t('common.saving'),
+    bodyHtml:
+      '<div class="tab-note">' + esc(t('audit.settings.hint')) + '</div>' +
+      '<div class="field-hint" style="margin-bottom:10px">' + esc(t(customized ? 'audit.settings.customized' : 'audit.settings.defaults')) + '</div>' +
+      '<div class="form-grid-2">' +
+        '<div class="field"><label class="field-label" for="audit-retention-days">' + esc(t('audit.settings.retentionDays')) + '</label>' +
+        '<input class="input" id="audit-retention-days" type="number" min="0" max="3650" step="1" value="' + esc(cfg.retention_days == null ? 180 : cfg.retention_days) + '"></div>' +
+        '<div class="field"><label class="field-label" for="audit-max-rows">' + esc(t('audit.settings.maxRows')) + '</label>' +
+        '<input class="input" id="audit-max-rows" type="number" min="0" max="5000000" step="1" value="' + esc(cfg.max_rows == null ? 100000 : cfg.max_rows) + '"></div>' +
+        '<div class="field"><label class="field-label" for="audit-export-keep">' + esc(t('audit.settings.exportKeepDays')) + '</label>' +
+        '<input class="input" id="audit-export-keep" type="number" min="1" max="365" step="1" value="' + esc(cfg.export_keep_days == null ? 30 : cfg.export_keep_days) + '"></div>' +
+        '<div class="field"><label class="field-label">' + esc(t('audit.settings.exportBefore')) + '</label>' +
+        '<label class="switch"><input type="checkbox" id="audit-export-before"' + (exportChecked ? ' checked' : '') + '><span class="slider"></span></label></div>' +
+      '</div>',
+    extraFootHtml: '<button type="button" class="btn" id="audit-settings-reset" style="margin-right:auto">' + esc(t('audit.settings.reset')) + '</button>',
+    onMount: function (ctx) {
+      var resetBtn = ctx.modal.querySelector('#audit-settings-reset');
+      if (resetBtn) resetBtn.addEventListener('click', function () {
+        confirmModal(t('audit.settings.resetTitle'), t('audit.settings.resetMsg'), function () {
+          return api('/audit/settings/reset', { method: 'POST', body: {} }).then(function (r) {
+            toast(t('audit.settings.resetDone'), 'success');
+            setTimeout(function () { showAuditSettings(r.settings || {}); }, 0);
+          });
+        });
+      });
+    },
+    onOk: function (ctx) {
+      var m = ctx.modal;
+      function intVal(id) {
+        var raw = m.querySelector('#' + id).value.trim();
+        if (!/^\d+$/.test(raw)) throw new Error(t('audit.settings.invalid'));
+        return parseInt(raw, 10);
+      }
+      var payload;
+      try {
+        payload = {
+          retention_days: intVal('audit-retention-days'),
+          max_rows: intVal('audit-max-rows'),
+          export_before_prune: m.querySelector('#audit-export-before').checked,
+          export_keep_days: intVal('audit-export-keep')
+        };
+      } catch (e) {
+        toast(e.message || t('audit.settings.invalid'), 'error');
+        return false;
+      }
+      if (payload.retention_days === 0 && payload.max_rows === 0) {
+        toast(t('audit.settings.bothZero'), 'error');
+        return false;
+      }
+      return api('/audit/settings', { method: 'POST', body: payload }).then(function () {
+        toast(t('audit.settings.saved'), 'success');
+      });
+    }
+  });
+}
+
+function openAuditSettingsModal() {
+  api('/audit/settings').then(function (r) {
+    showAuditSettings(r.settings || {});
+  }).catch(function (e) {
+    toast(e.message || t('common.error'), 'error');
+  });
+}
+
 export function loadAudit() {
   var q = state.auditQuery;
   var limit = q.pageSize === -1 ? 1000 : q.pageSize;
@@ -50,6 +121,7 @@ export function renderAudit() {
       '<div class="card-head"><div class="toolbar" style="margin:0">' +
         '<input class="input" id="audit-search" style="width:320px;max-width:100%" placeholder="' + esc(t('audit.searchPlaceholder')) + '" value="' + esc(q.q || '') + '">' +
         '<button type="button" class="btn" id="audit-refresh">' + esc(t('common.refresh')) + '</button>' +
+        (state.adminRole === 'primary' ? '<button type="button" class="btn" id="audit-settings">' + esc(t('audit.settings.open')) + '</button>' : '') +
       '</div></div>' +
       '<div class="tab-body" id="audit-body">' + body + pager + '</div>' +
     '</div>';
@@ -62,6 +134,8 @@ export function renderAudit() {
   if (search) search.addEventListener('input', doSearch);
   var refresh = $('#audit-refresh');
   if (refresh) refresh.addEventListener('click', function () { loadAudit().then(renderAudit).catch(function (e) { toast(e.message, 'error'); }); });
+  var settingsBtn = $('#audit-settings');
+  if (settingsBtn) settingsBtn.addEventListener('click', openAuditSettingsModal);
   var sizeSel = $('#audit-page-size');
   if (sizeSel) sizeSel.addEventListener('change', function () {
     state.auditQuery.pageSize = parseInt(sizeSel.value, 10) || 50;

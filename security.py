@@ -102,6 +102,12 @@ def init_store():
                 ip TEXT NOT NULL DEFAULT ''
             );
             CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_logs(ts);
+            CREATE TABLE IF NOT EXISTS console_settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL,
+                updated_at REAL NOT NULL DEFAULT 0,
+                updated_by TEXT NOT NULL DEFAULT ''
+            );
             """
         )
     try:
@@ -267,6 +273,102 @@ def delete_challenge(cid):
 
 
 # ---------- 审计日志 ----------
+AUDIT_SETTINGS_KEY = "audit"
+AUDIT_RETENTION_MAX_DAYS = 3650
+AUDIT_MAX_ROWS_LIMIT = 5_000_000
+AUDIT_EXPORT_KEEP_MAX_DAYS = 365
+
+
+def _audit_defaults():
+    return {
+        "retention_days": max(0, int(AUDIT_RETENTION_DAYS)),
+        "max_rows": max(0, int(AUDIT_MAX_ROWS)),
+        "export_before_prune": bool(AUDIT_EXPORT_BEFORE_PRUNE),
+        "export_keep_days": max(1, int(AUDIT_EXPORT_KEEP_DAYS)),
+    }
+
+
+def _parse_bool_setting(value, label):
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)) and value in (0, 1):
+        return bool(value)
+    if isinstance(value, str):
+        v = value.strip().lower()
+        if v in ("1", "true", "yes", "on"):
+            return True
+        if v in ("0", "false", "no", "off", ""):
+            return False
+    raise ValueError(f"{label}应为开关值")
+
+
+def _coerce_audit_settings(raw, base):
+    if not isinstance(raw, dict):
+        raise ValueError("清理设置格式不正确")
+    def parse_int(key, label, lo, hi):
+        val = raw.get(key, base[key])
+        if isinstance(val, bool) or val is None or val == "":
+            raise ValueError(f"{label}必须是整数")
+        try:
+            num = int(val)
+        except (TypeError, ValueError):
+            raise ValueError(f"{label}必须是整数")
+        if num < lo or num > hi:
+            raise ValueError(f"{label}需在 {lo}-{hi} 之间")
+        return num
+    cfg = {
+        "retention_days": parse_int("retention_days", "保留天数", 0, AUDIT_RETENTION_MAX_DAYS),
+        "max_rows": parse_int("max_rows", "最大行数", 0, AUDIT_MAX_ROWS_LIMIT),
+        "export_before_prune": _parse_bool_setting(
+            raw.get("export_before_prune", base["export_before_prune"]), "清理前导出",
+        ),
+        "export_keep_days": parse_int("export_keep_days", "导出文件保留天数", 1, AUDIT_EXPORT_KEEP_MAX_DAYS),
+    }
+    if cfg["retention_days"] == 0 and cfg["max_rows"] == 0:
+        raise ValueError("保留天数与最大行数不能同时为 0")
+    return cfg
+
+
+def get_audit_settings(conn=None):
+    base = _audit_defaults()
+    try:
+        if conn is None:
+            init_store()
+            with _db() as c:
+                row = c.execute("SELECT value FROM console_settings WHERE key = ?", (AUDIT_SETTINGS_KEY,)).fetchone()
+        else:
+            row = conn.execute("SELECT value FROM console_settings WHERE key = ?", (AUDIT_SETTINGS_KEY,)).fetchone()
+        if not row:
+            return dict(base, customized=False)
+        raw = json.loads(row["value"] if isinstance(row, sqlite3.Row) else row[0])
+        cfg = _coerce_audit_settings(raw, base)
+        return dict(cfg, customized=True)
+    except Exception:
+        return dict(base, customized=False)
+
+
+def save_audit_settings(payload, actor=""):
+    init_store()
+    with _db() as conn:
+        current = get_audit_settings(conn)
+        current.pop("customized", None)
+        cfg = _coerce_audit_settings(payload or {}, current)
+        conn.execute(
+            """INSERT INTO console_settings (key, value, updated_at, updated_by) VALUES (?,?,?,?)
+               ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at,
+               updated_by=excluded.updated_by""",
+            (AUDIT_SETTINGS_KEY, json.dumps(cfg, ensure_ascii=False, sort_keys=True), _now(), (actor or "")[:200]),
+        )
+    return dict(cfg, customized=True)
+
+
+def reset_audit_settings():
+    init_store()
+    with _db() as conn:
+        conn.execute("DELETE FROM console_settings WHERE key = ?", (AUDIT_SETTINGS_KEY,))
+    return get_audit_settings()
+
+
 def _audit_export_dir():
     return os.path.join(os.path.dirname(ADMIN_DB) or ".", "audit-exports")
 
@@ -298,11 +400,12 @@ def _export_audit_rows(rows, now):
     return path
 
 
-def _prune_audit_exports(now):
+def _prune_audit_exports(now, cfg=None):
     directory = _audit_export_dir()
     if not os.path.isdir(directory):
         return
-    cutoff = now - AUDIT_EXPORT_KEEP_DAYS * 86400
+    cfg = cfg or get_audit_settings()
+    cutoff = now - cfg["export_keep_days"] * 86400
     for name in os.listdir(directory):
         if not (name.startswith("audit-") and name.endswith(".jsonl")):
             continue
@@ -315,7 +418,10 @@ def _prune_audit_exports(now):
 
 
 def _prune_audit_conn(conn, now, export=None):
-    do_export = AUDIT_EXPORT_BEFORE_PRUNE if export is None else bool(export)
+    cfg = get_audit_settings(conn)
+    do_export = cfg["export_before_prune"] if export is None else bool(export)
+    retention_days = cfg["retention_days"]
+    max_rows = cfg["max_rows"]
     deleted = 0
 
     def delete_batch(rows):
@@ -327,8 +433,8 @@ def _prune_audit_conn(conn, now, export=None):
         conn.executemany("DELETE FROM audit_logs WHERE id = ?", [(int(r["id"]),) for r in rows])
         deleted += len(rows)
 
-    if AUDIT_RETENTION_DAYS > 0:
-        cutoff = now - AUDIT_RETENTION_DAYS * 86400
+    if retention_days > 0:
+        cutoff = now - retention_days * 86400
         while True:
             rows = conn.execute(
                 "SELECT id, ts, actor, action, target, detail, ip FROM audit_logs "
@@ -339,10 +445,10 @@ def _prune_audit_conn(conn, now, export=None):
                 break
             delete_batch(rows)
 
-    if AUDIT_MAX_ROWS > 0:
+    if max_rows > 0:
         while True:
             count = int(conn.execute("SELECT COUNT(*) FROM audit_logs").fetchone()[0])
-            excess = count - AUDIT_MAX_ROWS
+            excess = count - max_rows
             if excess <= 0:
                 break
             rows = conn.execute(
@@ -361,7 +467,8 @@ def prune_audit(now=None, export=None):
     now = _now() if now is None else float(now)
     with _db() as conn:
         deleted = _prune_audit_conn(conn, now, export=export)
-    _prune_audit_exports(now)
+        cfg = get_audit_settings(conn)
+    _prune_audit_exports(now, cfg)
     return {"deleted": deleted}
 
 
@@ -374,7 +481,8 @@ def run_maintenance(now=None):
     with _db() as conn:
         _maybe_cleanup(conn, now)
         deleted = _prune_audit_conn(conn, now)
-    _prune_audit_exports(now)
+        cfg = get_audit_settings(conn)
+    _prune_audit_exports(now, cfg)
     return {"audit_deleted": deleted}
 
 

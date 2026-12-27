@@ -159,6 +159,64 @@ class SecurityTest(unittest.TestCase):
         self.assertEqual([r["action"] for r in rows][:1], ["audit.new"])
         self.assertIn("audit.old", [r["action"] for r in rows])
 
+    def test_audit_settings_custom_override_and_reset(self):
+        security.AUDIT_RETENTION_DAYS = 180
+        security.AUDIT_MAX_ROWS = 100000
+        security.AUDIT_EXPORT_BEFORE_PRUNE = True
+        security.AUDIT_EXPORT_KEEP_DAYS = 30
+        default = security.get_audit_settings()
+        self.assertFalse(default["customized"])
+        self.assertEqual(default["retention_days"], 180)
+
+        saved = security.save_audit_settings({
+            "retention_days": 30, "max_rows": 3,
+            "export_before_prune": False, "export_keep_days": 7,
+        }, actor="admin@example.test")
+        self.assertTrue(saved["customized"])
+        self.assertEqual(saved["retention_days"], 30)
+        self.assertEqual(saved["max_rows"], 3)
+        self.assertFalse(saved["export_before_prune"])
+        self.assertEqual(saved["export_keep_days"], 7)
+
+        self.now = 1_000_201.0
+        for i in range(5):
+            self.now += 1
+            security.add_audit("admin@example.test", f"custom.{i}")
+        rows = security.list_audit(limit=100)["rows"]
+        self.assertEqual([r["action"] for r in rows], ["custom.4", "custom.3", "custom.2"])
+        self.assertFalse(os.path.exists(security._audit_export_dir()))
+
+        reset = security.reset_audit_settings()
+        self.assertFalse(reset["customized"])
+        self.assertEqual(reset["retention_days"], 180)
+        self.assertEqual(reset["max_rows"], 100000)
+        self.assertTrue(reset["export_before_prune"])
+        self.assertEqual(reset["export_keep_days"], 30)
+
+    def test_audit_settings_validation(self):
+        with self.assertRaises(ValueError):
+            security.save_audit_settings({
+                "retention_days": 0, "max_rows": 0,
+                "export_before_prune": True, "export_keep_days": 30,
+            })
+        with self.assertRaises(ValueError):
+            security.save_audit_settings({
+                "retention_days": -1, "max_rows": 100,
+                "export_before_prune": True, "export_keep_days": 30,
+            })
+        with self.assertRaises(ValueError):
+            security.save_audit_settings({
+                "retention_days": 30, "max_rows": 100,
+                "export_before_prune": True, "export_keep_days": 0,
+            })
+        with self.assertRaises(ValueError):
+            security.save_audit_settings({
+                "retention_days": 30, "max_rows": 100,
+                "export_before_prune": "maybe", "export_keep_days": 30,
+            })
+        # 保存失败不会留下自定义配置
+        self.assertFalse(security.get_audit_settings()["customized"])
+
 
 if __name__ == "__main__":
     unittest.main()

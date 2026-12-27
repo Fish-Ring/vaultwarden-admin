@@ -613,6 +613,46 @@ def api_audit():
     return _handle_api(run)
 
 
+@app.get(BASE_PATH + "/api/audit/settings")
+def api_audit_settings_get():
+    def run():
+        _require_primary("audit.settings")
+        return jsonify(ok=True, settings=security.get_audit_settings())
+    return _handle_api(run)
+
+
+@app.post(BASE_PATH + "/api/audit/settings")
+def api_audit_settings_save():
+    def run():
+        _require_primary("audit.settings")
+        d = request.get_json(silent=True) or {}
+        try:
+            cfg = security.save_audit_settings(d, actor=current_email() or "")
+        except ValueError as e:
+            raise AdminError(str(e), 400)
+        audit(
+            "audit.settings.save",
+            detail=(f"retention_days={cfg['retention_days']} max_rows={cfg['max_rows']} "
+                    f"export={cfg['export_before_prune']} keep={cfg['export_keep_days']}"),
+        )
+        return jsonify(ok=True, settings=cfg)
+    return _handle_api(run)
+
+
+@app.post(BASE_PATH + "/api/audit/settings/reset")
+def api_audit_settings_reset():
+    def run():
+        _require_primary("audit.settings.reset")
+        cfg = security.reset_audit_settings()
+        audit(
+            "audit.settings.reset",
+            detail=(f"retention_days={cfg['retention_days']} max_rows={cfg['max_rows']} "
+                    f"export={cfg['export_before_prune']} keep={cfg['export_keep_days']}"),
+        )
+        return jsonify(ok=True, settings=cfg)
+    return _handle_api(run)
+
+
 @app.get(BASE_PATH + "/api/settings")
 def api_settings_get():
     def run():

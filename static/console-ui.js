@@ -68,6 +68,7 @@ export function openModal(opts) {
         '</div>' +
         '<div class="modal-body">' + (opts.bodyHtml || '') + '</div>' +
         '<div class="modal-foot">' +
+          (opts.extraFootHtml || '') +
           '<button type="button" class="btn" data-close>' + esc(opts.cancelText || t('common.cancel')) + '</button>' +
           '<button type="button" class="btn ' + (danger ? 'btn-danger' : 'btn-primary') + '" id="modal-ok"' + (opts.okDisabled ? ' disabled' : '') + '>' + esc(opts.okText || t('common.confirm')) + '</button>' +
         '</div>' +

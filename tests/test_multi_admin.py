@@ -137,6 +137,10 @@ class MultiAdminPermissionTest(unittest.TestCase):
             # 禁止官方数据库备份和会泄露原始配置的诊断支持导出
             self.assertEqual(c.post("/vw-admin/api/settings/backup", json={}, headers=h).status_code, 403)
             self.assertEqual(c.get("/vw-admin/api/diagnostics/support").status_code, 403)
+            # 仅主管理员可查看 / 修改审计日志清理设置
+            self.assertEqual(c.get("/vw-admin/api/audit/settings").status_code, 403)
+            self.assertEqual(c.post("/vw-admin/api/audit/settings", json={}, headers=h).status_code, 403)
+            self.assertEqual(c.post("/vw-admin/api/audit/settings/reset", json={}, headers=h).status_code, 403)
             # 官方 /admin/* 兼容入口不可访问，根路径仍跳回自建后台
             self.assertEqual(c.get("/admin/config").status_code, 403)
             self.assertEqual(c.post("/admin/test", data="x", headers={"Origin": "http://localhost"}).status_code, 403)
@@ -289,6 +293,45 @@ class MultiAdminPermissionTest(unittest.TestCase):
             r = c.post(f"/vw-admin/api/users/{REGULAR_ID}/delete", json={}, headers=h)
             self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
             self.assertIn(("POST", f"/admin/users/{REGULAR_ID}/delete", {}), calls[before:])
+
+    def test_primary_admin_can_customize_audit_retention_settings(self):
+        c = self._login_as(PRIMARY)
+        h = {"X-VW-Admin": "1"}
+        r = c.get("/vw-admin/api/audit/settings")
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        cfg = r.get_json()["settings"]
+        self.assertFalse(cfg["customized"])
+        self.assertEqual(cfg["retention_days"], security.AUDIT_RETENTION_DAYS)
+
+        payload = {"retention_days": 45, "max_rows": 5000, "export_before_prune": False, "export_keep_days": 12}
+        r = c.post("/vw-admin/api/audit/settings", json=payload, headers=h)
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        saved = r.get_json()["settings"]
+        self.assertTrue(saved["customized"])
+        for k, v in payload.items():
+            self.assertEqual(saved[k], v)
+        got = c.get("/vw-admin/api/audit/settings").get_json()["settings"]
+        self.assertEqual(got["retention_days"], 45)
+        self.assertEqual(got["max_rows"], 5000)
+        self.assertFalse(got["export_before_prune"])
+        self.assertEqual(got["export_keep_days"], 12)
+
+        r = c.post("/vw-admin/api/audit/settings", json={
+            "retention_days": 0, "max_rows": 0, "export_before_prune": True, "export_keep_days": 30,
+        }, headers=h)
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("不能同时为 0", r.get_json()["error"])
+
+        r = c.post("/vw-admin/api/audit/settings/reset", json={}, headers=h)
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        reset = r.get_json()["settings"]
+        self.assertFalse(reset["customized"])
+        self.assertEqual(reset["retention_days"], security.AUDIT_RETENTION_DAYS)
+        self.assertEqual(reset["max_rows"], security.AUDIT_MAX_ROWS)
+
+        actions = [row["action"] for row in security.list_audit(limit=100)["rows"]]
+        self.assertIn("audit.settings.save", actions)
+        self.assertIn("audit.settings.reset", actions)
 
     def test_primary_admin_can_still_use_official_proxy(self):
         c = self._login_as(PRIMARY)
