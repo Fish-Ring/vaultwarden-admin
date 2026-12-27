@@ -88,6 +88,22 @@ class AppSecurityTest(unittest.TestCase):
         self.assertGreaterEqual(r.get_json()["retry_after"], 1)
         self.assertIn("Retry-After", r.headers)
 
+    def test_admin_email_allowlist_supports_multiple_accounts(self):
+        second = "second-admin@example.test"
+        with mock.patch.object(app_module, "ADMIN_EMAILS", {app_module.ADMIN_EMAIL, second}), \
+             mock.patch.object(app_module, "_master_password_hash", return_value="unit-test-pw-hash"), \
+             mock.patch.object(app_module, "verify_login_hash", return_value=("ok", [])):
+            r = self.client.post(
+                "/vw-admin/api/login",
+                json={"email": second, "password": "test-password"},
+                headers={"CF-Connecting-IP": "203.0.113.52"},
+            )
+            self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+            self.assertTrue(r.get_json()["ok"])
+            me = self.client.get("/vw-admin/api/me")
+        self.assertEqual(me.status_code, 200)
+        self.assertEqual(me.get_json()["email"], second)
+
     def test_export_recovery_key_requires_session(self):
         self.assertEqual(self.client.get("/vw-admin/api/backups/encryption/export").status_code, 401)
         self._login()

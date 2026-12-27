@@ -39,7 +39,12 @@ BASE_PATH = os.environ.get("BASE_PATH", "/vw-admin").strip().rstrip("/")
 if BASE_PATH and not BASE_PATH.startswith("/"):
     BASE_PATH = "/" + BASE_PATH
 ADMIN_TOKEN = os.environ["ADMIN_TOKEN"]
-ADMIN_EMAIL = os.environ.get("ADMIN_EMAIL", "").strip().lower()
+ADMIN_EMAILS = {
+    x.strip().lower()
+    for x in os.environ.get("ADMIN_EMAIL", "").replace(";", ",").split(",")
+    if x.strip()
+}
+ADMIN_EMAIL = sorted(ADMIN_EMAILS)[0] if ADMIN_EMAILS else ""
 SECRET_KEY = os.environ["SECRET_KEY"]
 COOKIE_SECURE = os.environ.get("COOKIE_SECURE", "1") == "1"
 SESSION_MAX_AGE = int(os.environ.get("SESSION_MAX_AGE", "28800"))
@@ -97,6 +102,10 @@ def _rate_error(ip, email):
 
 
 # ---------- 会话（服务端可吊销） ----------
+def _admin_email_allowed(email):
+    return (not ADMIN_EMAILS) or ((email or "").strip().lower() in ADMIN_EMAILS)
+
+
 def current_session():
     token = request.cookies.get(COOKIE_NAME)
     if not token:
@@ -109,7 +118,7 @@ def current_session():
     email = (data.get("e") or "").lower()
     if not sid:
         return None
-    if ADMIN_EMAIL and email != ADMIN_EMAIL:
+    if not _admin_email_allowed(email):
         return None
     row = security.validate_session(sid, email)
     return row
@@ -396,7 +405,7 @@ def api_login():
     limited = _rate_error(ip, email)
     if limited:
         return limited
-    if ADMIN_EMAIL and email != ADMIN_EMAIL:
+    if not _admin_email_allowed(email):
         security.record_failure(ip, email)
         audit("auth.login_failed", target=email, detail="非管理员邮箱", actor="anonymous")
         return jsonify(ok=False, error="账号或主密码不正确"), 401
@@ -437,7 +446,7 @@ def api_login_2fa():
     if not ch:
         return jsonify(ok=False, error="登录状态已失效，请重新登录"), 401
     email = ch["email"]
-    if ADMIN_EMAIL and email != ADMIN_EMAIL:
+    if not _admin_email_allowed(email):
         security.fail_challenge(challenge)
         return jsonify(ok=False, error="账号或主密码不正确"), 401
     limited = _rate_error(ip, email)

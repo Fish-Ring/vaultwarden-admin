@@ -105,7 +105,7 @@ curl -fsS http://127.0.0.1:8090/healthz
 | --- | --- |
 | `SECRET_KEY` | 必填，会话 / 签名密钥，使用高强度随机值 |
 | `ADMIN_TOKEN` | 必填，Vaultwarden 官方后台的原始明文令牌，仅服务端使用 |
-| `ADMIN_EMAIL` | 必填，允许登录后台的邮箱白名单；**留空会关闭校验，不建议** |
+| `ADMIN_EMAIL` | 必填，允许登录后台的邮箱白名单，多个用英文逗号分隔；**留空会关闭校验，不建议** |
 | `RESTORE_HELPER_TOKEN` | 必填，与宿主机恢复助手共享的随机令牌 |
 | `HOST_DATA_DIR` | 宿主机网关数据目录，内置栈默认为 `/opt/vaultwarden-admin/data/gateway` |
 | `VW_INTERNAL_URL` | 网关访问 Vaultwarden 的地址，默认 `http://127.0.0.1:8080` |
@@ -171,7 +171,7 @@ docker run --rm \
   vaultwarden-admin:test -m unittest discover -s tests -v
 ```
 
-共 36 项 `unittest`，覆盖加密解密、归档安全、离线解密、会话与限流、恢复状态协调、2FA challenge、审计日志、分块上传、通知与系统 SMTP 复用、调度租约、配置密钥迁移、上传校验重试与 WebDAV HEAD 回退等。
+共 37 项 `unittest`，覆盖加密解密、归档安全、离线解密、会话与限流、多管理员白名单、恢复状态协调、2FA challenge、审计日志、分块上传、通知与系统 SMTP 复用、调度租约、配置密钥迁移、上传校验重试与 WebDAV HEAD 回退等。
 
 ## API 概览
 
