@@ -16,7 +16,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from tests import testutil  # noqa: F401
 import app as app_module
 import backup
-from backup_core import base as backup_base, restore
+from backup_core import base as backup_base, restore, scheduler
 import security
 
 
@@ -371,6 +371,43 @@ class BackupRound2Test(_BackupIsolatedTest):
             self.assertFalse(os.path.exists(os.path.join(backup._chunk_root(), sess["id"])))
             with self.assertRaises(backup.BackupError):
                 backup.get_upload_session(sess["id"])
+
+    def test_cleanup_stale_upload_sessions_removes_old_chunks_and_tmp(self):
+        stale = backup.create_upload_session({"file_name": "stale.sqlite3", "total_size": 4})
+        fresh = backup.create_upload_session({"file_name": "fresh.sqlite3", "total_size": 4})
+        self.addCleanup(backup.abort_upload_session, fresh["id"])
+        stale_dir = os.path.join(backup._chunk_root(), stale["id"])
+        old = time.time() - 48 * 3600
+        os.utime(stale_dir, (old, old))
+        with backup_base._db() as c:
+            c.execute("UPDATE upload_sessions SET updated_at=? WHERE id=?", ("2000-01-01T00:00:00+08:00", stale["id"]))
+        tmp_root = os.path.join(backup_base.BACKUP_DATA_DIR, "tmp")
+        old_file = os.path.join(tmp_root, "leftover.backup")
+        with open(old_file, "wb") as f:
+            f.write(b"x")
+        os.utime(old_file, (old, old))
+        old_dir = os.path.join(tmp_root, "restore-leftover")
+        os.makedirs(old_dir, exist_ok=True)
+        os.utime(old_dir, (old, old))
+        restore._cleanup_stale_upload_sessions()
+        self.assertFalse(os.path.exists(stale_dir))
+        self.assertTrue(os.path.isdir(os.path.join(backup._chunk_root(), fresh["id"])))
+        self.assertFalse(os.path.exists(old_file))
+        self.assertFalse(os.path.exists(old_dir))
+        with self.assertRaises(backup.BackupError):
+            backup.get_upload_session(stale["id"])
+        self.assertEqual(backup.get_upload_session(fresh["id"])["id"], fresh["id"])
+
+    def test_daily_maintenance_runs_once_per_day(self):
+        orig = scheduler._last_maintenance_date
+        scheduler._last_maintenance_date = None
+        self.addCleanup(setattr, scheduler, "_last_maintenance_date", orig)
+        with mock.patch.object(security, "run_maintenance", return_value={"audit_deleted": 0}) as rm, \
+             mock.patch.object(restore, "_cleanup_stale_upload_sessions") as cu:
+            scheduler._maybe_run_daily_maintenance()
+            scheduler._maybe_run_daily_maintenance()
+        self.assertEqual(rm.call_count, 1)
+        self.assertEqual(cu.call_count, 1)
 
 
 class AppRound2Test(unittest.TestCase):

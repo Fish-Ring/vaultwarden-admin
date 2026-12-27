@@ -66,7 +66,7 @@ from backup_core.restore import (
 )
 
 from backup_core.scheduler import (
-    _scheduler_started, SCHED_LEASE_TTL, _scheduler_owner, _acquire_scheduler_lease,
+    _scheduler_started, _last_maintenance_date, SCHED_LEASE_TTL, _scheduler_owner, _acquire_scheduler_lease,
     _renew_scheduler_lease, _release_scheduler_lease, _plan_interval_seconds, _claim_due_plan,
-    _scheduler_tick, _scheduler_loop, start_scheduler,
+    _run_daily_maintenance, _maybe_run_daily_maintenance, _scheduler_tick, _scheduler_loop, start_scheduler,
 )

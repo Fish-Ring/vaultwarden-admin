@@ -116,6 +116,8 @@ curl -fsS http://127.0.0.1:8090/healthz
 
 其余备份、上传、调度、超时等可选变量和默认值见 [`.env.example`](.env.example)。`vaultwarden.env` 使用 Vaultwarden 自身的环境变量（`DOMAIN`、`SIGNUPS_ALLOWED`、`ADMIN_TOKEN`、`SMTP_*` 等）。
 
+审计日志保留可通过 `AUDIT_RETENTION_DAYS`（默认 180 天，0 关闭按时间清理）、`AUDIT_MAX_ROWS`（默认 100000 条，0 关闭总行数上限）、`AUDIT_EXPORT_BEFORE_PRUNE`（默认 1，清理前导出 JSONL 到 `data/audit-exports/`）和 `AUDIT_EXPORT_KEEP_DAYS`（默认 30 天）调整。每日后台维护还会清理过期会话、登录 challenge、过期分块上传和超过 24 小时的临时文件，并清理过期的审计导出文件；需要保持后台调度开启。
+
 ## 多管理员与权限
 
 多个管理员通过 `.env` 的 `ADMIN_EMAIL` 配置，不新增管理员数据库表或后台管理界面；**第一个邮箱为主管理员**，后续邮箱为普通管理员，修改后重建网关容器生效。
@@ -146,7 +148,7 @@ curl -fsS http://127.0.0.1:8090/healthz
 - **组织管理**：列表、搜索、分页、删除（UUID 确认）。
 - **系统设置**：动态解析官方 `/admin` 表单，支持保存、重新加载、测试 SMTP、备份数据库、重置默认配置；敏感字段只写不读。
 - **诊断与支持**：版本 / 运行环境 / 浏览器端检查和可复制支持信息。
-- **审计日志**：登录、退出、2FA 和全部写操作可搜索分页查询，不记录密码和密钥。
+- **审计日志**：登录、退出、2FA 和全部写操作可搜索分页查询，不记录密码和密钥；默认保留 180 天且最多 100000 条，清理前可导出 JSONL。
 - **备份中心**：
   - `db`：SQLite 在线一致快照；`full`：完整数据 tar.gz（含 `db.sqlite3`、`attachments/`、`sends/`、`rsa_key.pem`、`config.json`）。
   - 目标：本地目录、WebDAV、S3 兼容存储；支持连接测试、CRUD、分页。
@@ -182,6 +184,7 @@ python3 vw-decrypt.py extract backup.tar.gz.enc -o ./restored-data --key-file vw
 - 严格 CSP 与安全响应头；写 API 校验 `X-VW-Admin: 1`；`/admin` 写请求校验同源 `Origin` / `Referer`。
 - 网关容器非 root `1000:1000`、只读根文件系统、`/tmp` tmpfs（`noexec,nosuid`）、`cap_drop: ALL`、`no-new-privileges`、固定镜像与依赖版本、日志轮转。
 - 恢复助手只监听本机 Unix Socket，校验共享令牌和暂存路径，不向网关容器暴露 Docker socket。
+- 审计日志每次写入后按保留期与总行数上限确定性清理，每日后台维护再执行一次；默认清理前先以 `0600` 权限把被清理记录追加到 `data/audit-exports/audit-YYYYMMDD.jsonl`（UTC 日期），导出文件默认保留 30 天；导出失败时保留原日志不删除。过期会话、限流记录、登录 challenge、过期分块上传和超过 24 小时的临时文件由定期维护清理；容器标准输出日志由 Docker `json-file` 轮转（10MB × 3）。
 
 ## 测试
 
@@ -194,7 +197,7 @@ docker run --rm \
   vaultwarden-admin:test -m unittest discover -s tests -v
 ```
 
-共 51 项 `unittest`，覆盖加密解密、归档安全、离线解密、会话与限流、多管理员角色与权限、敏感配置隔离、脱敏备份历史、多收件人通知、恢复状态协调、2FA challenge、审计日志、定时备份记录、分块上传、通知与系统 SMTP 复用、调度租约、配置密钥迁移、上传校验重试、WebDAV identity 长度校验与 PROPFIND 回退等。
+共 57 项 `unittest`，覆盖加密解密、归档安全、离线解密、会话与限流、多管理员角色与权限、敏感配置隔离、脱敏备份历史、多收件人通知、审计日志保留与导出、每日维护、过期上传与临时文件清理、恢复状态协调、2FA challenge、定时备份记录、分块上传、通知与系统 SMTP 复用、调度租约、配置密钥迁移、上传校验重试、WebDAV identity 长度校验与 PROPFIND 回退等。
 
 ## API 概览
 

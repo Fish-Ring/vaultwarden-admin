@@ -5,11 +5,13 @@
 """
 
 import hashlib
+import json
 import os
 import secrets
 import sqlite3
 import time
 from contextlib import contextmanager
+from datetime import datetime, timezone
 
 ADMIN_DB = os.environ.get("ADMIN_DB", "/app/data/admin.sqlite3")
 IP_WINDOW = 300
@@ -18,6 +20,22 @@ ACCOUNT_WINDOW = 300
 ACCOUNT_SOFT_AFTER = 3
 ACCOUNT_MAX_DELAY = 3.0
 _cleanup_at = 0.0
+
+
+def _env_nonneg_int(name, default):
+    try:
+        return max(0, int(os.environ.get(name, str(default))))
+    except Exception:
+        return default
+
+
+AUDIT_RETENTION_DAYS = _env_nonneg_int("AUDIT_RETENTION_DAYS", 180)
+AUDIT_MAX_ROWS = _env_nonneg_int("AUDIT_MAX_ROWS", 100000)
+AUDIT_EXPORT_BEFORE_PRUNE = os.environ.get("AUDIT_EXPORT_BEFORE_PRUNE", "1").strip().lower() not in (
+    "0", "false", "no", "off",
+)
+AUDIT_EXPORT_KEEP_DAYS = max(1, _env_nonneg_int("AUDIT_EXPORT_KEEP_DAYS", 30))
+AUDIT_PRUNE_BATCH = 1000
 
 
 def _now():
@@ -99,6 +117,7 @@ def _maybe_cleanup(conn, now):
     _cleanup_at = now
     conn.execute("DELETE FROM sessions WHERE expires_at <= ?", (now,))
     conn.execute("DELETE FROM auth_failures WHERE ts < ?", (now - max(IP_WINDOW, ACCOUNT_WINDOW) * 2,))
+    conn.execute("DELETE FROM login_challenges WHERE expires_at <= ?", (now,))
 
 
 def create_session(email, max_age, ip="", user_agent=""):
@@ -248,6 +267,117 @@ def delete_challenge(cid):
 
 
 # ---------- 审计日志 ----------
+def _audit_export_dir():
+    return os.path.join(os.path.dirname(ADMIN_DB) or ".", "audit-exports")
+
+
+def _export_audit_rows(rows, now):
+    directory = _audit_export_dir()
+    os.makedirs(directory, mode=0o700, exist_ok=True)
+    try:
+        os.chmod(directory, 0o700)
+    except OSError:
+        pass
+    path = os.path.join(directory, "audit-%s.jsonl" % time.strftime("%Y%m%d", time.gmtime(now)))
+    lines = []
+    for row in rows:
+        item = dict(row)
+        try:
+            item["time"] = datetime.fromtimestamp(float(item.get("ts") or 0), timezone.utc).isoformat(timespec="seconds")
+        except Exception:
+            item["time"] = ""
+        lines.append(json.dumps(item, ensure_ascii=False, separators=(",", ":")))
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    with os.fdopen(fd, "a", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+        f.flush()
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+    return path
+
+
+def _prune_audit_exports(now):
+    directory = _audit_export_dir()
+    if not os.path.isdir(directory):
+        return
+    cutoff = now - AUDIT_EXPORT_KEEP_DAYS * 86400
+    for name in os.listdir(directory):
+        if not (name.startswith("audit-") and name.endswith(".jsonl")):
+            continue
+        path = os.path.join(directory, name)
+        try:
+            if os.path.isfile(path) and os.path.getmtime(path) < cutoff:
+                os.unlink(path)
+        except OSError:
+            pass
+
+
+def _prune_audit_conn(conn, now, export=None):
+    do_export = AUDIT_EXPORT_BEFORE_PRUNE if export is None else bool(export)
+    deleted = 0
+
+    def delete_batch(rows):
+        nonlocal deleted
+        if not rows:
+            return
+        if do_export:
+            _export_audit_rows(rows, now)
+        conn.executemany("DELETE FROM audit_logs WHERE id = ?", [(int(r["id"]),) for r in rows])
+        deleted += len(rows)
+
+    if AUDIT_RETENTION_DAYS > 0:
+        cutoff = now - AUDIT_RETENTION_DAYS * 86400
+        while True:
+            rows = conn.execute(
+                "SELECT id, ts, actor, action, target, detail, ip FROM audit_logs "
+                "WHERE ts < ? ORDER BY id ASC LIMIT ?",
+                (cutoff, AUDIT_PRUNE_BATCH),
+            ).fetchall()
+            if not rows:
+                break
+            delete_batch(rows)
+
+    if AUDIT_MAX_ROWS > 0:
+        while True:
+            count = int(conn.execute("SELECT COUNT(*) FROM audit_logs").fetchone()[0])
+            excess = count - AUDIT_MAX_ROWS
+            if excess <= 0:
+                break
+            rows = conn.execute(
+                "SELECT id, ts, actor, action, target, detail, ip FROM audit_logs "
+                "ORDER BY id ASC LIMIT ?",
+                (min(AUDIT_PRUNE_BATCH, excess),),
+            ).fetchall()
+            if not rows:
+                break
+            delete_batch(rows)
+    return deleted
+
+
+def prune_audit(now=None, export=None):
+    init_store()
+    now = _now() if now is None else float(now)
+    with _db() as conn:
+        deleted = _prune_audit_conn(conn, now, export=export)
+    _prune_audit_exports(now)
+    return {"deleted": deleted}
+
+
+def run_maintenance(now=None):
+    """每日维护：清理过期会话 / 限流 / challenge，并按保留期与总行数清理审计日志。"""
+    init_store()
+    now = _now() if now is None else float(now)
+    global _cleanup_at
+    _cleanup_at = 0.0
+    with _db() as conn:
+        _maybe_cleanup(conn, now)
+        deleted = _prune_audit_conn(conn, now)
+    _prune_audit_exports(now)
+    return {"audit_deleted": deleted}
+
+
 def add_audit(actor, action, target="", detail="", ip=""):
     try:
         init_store()
@@ -258,8 +388,10 @@ def add_audit(actor, action, target="", detail="", ip=""):
                 "INSERT INTO audit_logs (ts, actor, action, target, detail, ip) VALUES (?,?,?,?,?,?)",
                 (now, (actor or "")[:200], (action or "")[:100], (target or "")[:300], (detail or "")[:1000], (ip or "")[:100]),
             )
-            if int(now) % 50 == 0:
-                conn.execute("DELETE FROM audit_logs WHERE ts < ?", (now - 180 * 86400,))
+            try:
+                _prune_audit_conn(conn, now)
+            except Exception:
+                pass
     except Exception:
         pass
 

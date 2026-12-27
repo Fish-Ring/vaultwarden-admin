@@ -218,6 +218,21 @@ def _cleanup_stale_upload_sessions(max_age_seconds=24 * 3600):
                         shutil.rmtree(d, ignore_errors=True)
                 except OSError:
                     pass
+        tmp_root = os.path.join(base.BACKUP_DATA_DIR, "tmp")
+        if os.path.isdir(tmp_root):
+            for name in os.listdir(tmp_root):
+                if name == "chunks":
+                    continue
+                p = os.path.join(tmp_root, name)
+                try:
+                    if now_ts - os.path.getmtime(p) <= max_age_seconds:
+                        continue
+                    if os.path.isdir(p):
+                        shutil.rmtree(p, ignore_errors=True)
+                    elif os.path.isfile(p):
+                        os.unlink(p)
+                except OSError:
+                    pass
         cutoff = _iso(_now() - timedelta(seconds=max_age_seconds))
         with _db() as c:
             c.execute("DELETE FROM upload_sessions WHERE updated_at < ?", (cutoff,))

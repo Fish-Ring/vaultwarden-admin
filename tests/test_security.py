@@ -1,7 +1,9 @@
+import json
 import os
 import shutil
 import tempfile
 import unittest
+from unittest import mock
 
 from tests import testutil  # noqa: F401
 import security
@@ -14,6 +16,10 @@ class SecurityTest(unittest.TestCase):
         self._orig_db = security.ADMIN_DB
         self._orig_now = security._now
         self._orig_cleanup = security._cleanup_at
+        self._orig_audit_cfg = (
+            security.AUDIT_RETENTION_DAYS, security.AUDIT_MAX_ROWS,
+            security.AUDIT_EXPORT_BEFORE_PRUNE, security.AUDIT_EXPORT_KEEP_DAYS,
+        )
         security.ADMIN_DB = os.path.join(self.tmp, "admin.sqlite3")
         security._cleanup_at = 0.0
         self.now = 1_000_000.0
@@ -23,6 +29,8 @@ class SecurityTest(unittest.TestCase):
         security.ADMIN_DB = self._orig_db
         security._now = self._orig_now
         security._cleanup_at = self._orig_cleanup
+        (security.AUDIT_RETENTION_DAYS, security.AUDIT_MAX_ROWS,
+         security.AUDIT_EXPORT_BEFORE_PRUNE, security.AUDIT_EXPORT_KEEP_DAYS) = self._orig_audit_cfg
 
     def test_sessions_create_validate_revoke_all_and_expire(self):
         sid = security.create_session("Admin@Example.Test", 100, ip="203.0.113.1", user_agent="ua")
@@ -77,6 +85,79 @@ class SecurityTest(unittest.TestCase):
             security.record_failure("198.51.100.9", "c@example.test")
             self.now += 0.01
         self.assertGreater(security.rate_check("198.51.100.9", "d@example.test"), 0)
+
+    def test_audit_retention_prunes_on_write_and_exports_before_delete(self):
+        security.AUDIT_RETENTION_DAYS = 180
+        security.AUDIT_MAX_ROWS = 0
+        security.AUDIT_EXPORT_BEFORE_PRUNE = True
+        self.now = 1_000_123.0  # 故意不落在旧实现 int(now) % 50 == 0 的触发条件上
+        security.add_audit("old@example.test", "audit.old")
+        with security._db() as conn:
+            conn.execute("UPDATE audit_logs SET ts = ? WHERE action = 'audit.old'", (self.now - 200 * 86400,))
+        self.now += 11
+        security.add_audit("new@example.test", "audit.new")
+        rows = security.list_audit(limit=100)["rows"]
+        self.assertEqual([r["action"] for r in rows], ["audit.new"])
+        files = os.listdir(security._audit_export_dir())
+        self.assertEqual(len(files), 1)
+        export_path = os.path.join(security._audit_export_dir(), files[0])
+        with open(export_path, "r", encoding="utf-8") as f:
+            exported = [json.loads(line) for line in f if line.strip()]
+        self.assertEqual(len(exported), 1)
+        self.assertEqual(exported[0]["action"], "audit.old")
+        self.assertIn("time", exported[0])
+        if os.name == "posix":
+            self.assertEqual(os.stat(export_path).st_mode & 0o777, 0o600)
+
+    def test_audit_max_rows_cap_and_no_export_when_disabled(self):
+        security.AUDIT_RETENTION_DAYS = 0
+        security.AUDIT_MAX_ROWS = 3
+        security.AUDIT_EXPORT_BEFORE_PRUNE = False
+        self.now = 1_000_131.0
+        for i in range(5):
+            self.now += 1
+            security.add_audit("admin@example.test", f"audit.{i}")
+        rows = security.list_audit(limit=100)["rows"]
+        self.assertEqual([r["action"] for r in rows], ["audit.4", "audit.3", "audit.2"])
+        self.assertFalse(os.path.exists(security._audit_export_dir()))
+
+    def test_run_maintenance_cleans_expired_challenge_and_old_exports(self):
+        security.AUDIT_RETENTION_DAYS = 180
+        security.AUDIT_MAX_ROWS = 0
+        security.AUDIT_EXPORT_BEFORE_PRUNE = False
+        self.now = 1_000_153.0
+        cid = security.create_challenge("admin@example.test", "hash", ttl=30)
+        security.add_audit("old@example.test", "audit.old")
+        with security._db() as conn:
+            conn.execute("UPDATE audit_logs SET ts = ? WHERE action = 'audit.old'", (self.now - 200 * 86400,))
+        export_dir = security._audit_export_dir()
+        os.makedirs(export_dir, exist_ok=True)
+        old_export = os.path.join(export_dir, "audit-20200101.jsonl")
+        with open(old_export, "w", encoding="utf-8") as f:
+            f.write("{}\n")
+        old_mtime = self.now - 40 * 86400
+        os.utime(old_export, (old_mtime, old_mtime))
+        res = security.run_maintenance(now=self.now + 60)
+        self.assertGreaterEqual(res["audit_deleted"], 1)
+        with security._db() as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM login_challenges WHERE id=?", (cid,)).fetchone()[0], 0)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM audit_logs").fetchone()[0], 0)
+        self.assertFalse(os.path.exists(old_export))
+
+    def test_audit_insert_survives_export_failure(self):
+        security.AUDIT_RETENTION_DAYS = 180
+        security.AUDIT_MAX_ROWS = 0
+        security.AUDIT_EXPORT_BEFORE_PRUNE = True
+        self.now = 1_000_177.0
+        security.add_audit("old@example.test", "audit.old")
+        with security._db() as conn:
+            conn.execute("UPDATE audit_logs SET ts = ? WHERE action = 'audit.old'", (self.now - 200 * 86400,))
+        self.now += 7
+        with mock.patch.object(security, "_export_audit_rows", side_effect=OSError("disk full")):
+            security.add_audit("new@example.test", "audit.new")
+        rows = security.list_audit(limit=100)["rows"]
+        self.assertEqual([r["action"] for r in rows][:1], ["audit.new"])
+        self.assertIn("audit.old", [r["action"] for r in rows])
 
 
 if __name__ == "__main__":

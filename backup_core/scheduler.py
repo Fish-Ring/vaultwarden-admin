@@ -11,6 +11,7 @@ from .plans import compute_next_run, run_backup
 
 
 _scheduler_started = False
+_last_maintenance_date = None
 
 
 SCHED_LEASE_TTL = int(os.environ.get("BACKUP_SCHEDULER_LEASE_TTL", "90"))
@@ -111,6 +112,30 @@ def _scheduler_tick(owner):
         _renew_scheduler_lease(owner)
 
 
+def _run_daily_maintenance():
+    try:
+        import security
+        res = security.run_maintenance()
+        if res.get("audit_deleted"):
+            print(f"[maintenance] pruned {res['audit_deleted']} audit record(s)", flush=True)
+    except Exception:
+        traceback.print_exc()
+    try:
+        from . import restore
+        restore._cleanup_stale_upload_sessions()
+    except Exception:
+        traceback.print_exc()
+
+
+def _maybe_run_daily_maintenance():
+    global _last_maintenance_date
+    today = _now().date()
+    if _last_maintenance_date == today:
+        return
+    _last_maintenance_date = today
+    _run_daily_maintenance()
+
+
 def _scheduler_loop():
     print(f"[backup] scheduler started, poll={SCHED_POLL}s tz={APP_TZ} lease_ttl={SCHED_LEASE_TTL}s", flush=True)
     owner = _scheduler_owner()
@@ -119,6 +144,7 @@ def _scheduler_loop():
             init_store()
             if _acquire_scheduler_lease(owner):
                 try:
+                    _maybe_run_daily_maintenance()
                     _scheduler_tick(owner)
                 finally:
                     _release_scheduler_lease(owner)
