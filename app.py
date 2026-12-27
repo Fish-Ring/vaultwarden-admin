@@ -39,12 +39,15 @@ BASE_PATH = os.environ.get("BASE_PATH", "/vw-admin").strip().rstrip("/")
 if BASE_PATH and not BASE_PATH.startswith("/"):
     BASE_PATH = "/" + BASE_PATH
 ADMIN_TOKEN = os.environ["ADMIN_TOKEN"]
-ADMIN_EMAILS = {
-    x.strip().lower()
-    for x in os.environ.get("ADMIN_EMAIL", "").replace(";", ",").split(",")
-    if x.strip()
-}
-ADMIN_EMAIL = sorted(ADMIN_EMAILS)[0] if ADMIN_EMAILS else ""
+ADMIN_EMAIL_LIST = []
+for _item in os.environ.get("ADMIN_EMAIL", "").replace(";", ",").split(","):
+    _email = _item.strip().lower()
+    if _email and _email not in ADMIN_EMAIL_LIST:
+        ADMIN_EMAIL_LIST.append(_email)
+ADMIN_EMAILS = set(ADMIN_EMAIL_LIST)
+# 第一个配置的邮箱为主管理员，其余为普通管理员（保持 .env 原始顺序）
+PRIMARY_ADMIN_EMAIL = ADMIN_EMAIL_LIST[0] if ADMIN_EMAIL_LIST else ""
+ADMIN_EMAIL = PRIMARY_ADMIN_EMAIL
 SECRET_KEY = os.environ["SECRET_KEY"]
 COOKIE_SECURE = os.environ.get("COOKIE_SECURE", "1") == "1"
 SESSION_MAX_AGE = int(os.environ.get("SESSION_MAX_AGE", "28800"))
@@ -104,6 +107,55 @@ def _rate_error(ip, email):
 # ---------- 会话（服务端可吊销） ----------
 def _admin_email_allowed(email):
     return (not ADMIN_EMAILS) or ((email or "").strip().lower() in ADMIN_EMAILS)
+
+
+def admin_role(email):
+    """返回后台角色：primary / admin / ""（非后台管理员）。"""
+    e = (email or "").strip().lower()
+    if not e or not _admin_email_allowed(e):
+        return ""
+    if PRIMARY_ADMIN_EMAIL and e == PRIMARY_ADMIN_EMAIL:
+        return "primary"
+    return "admin"
+
+
+def current_role():
+    return admin_role(current_email())
+
+
+def _require_primary(capability):
+    if current_role() != "primary":
+        audit("authz.denied", target=request.path, detail=capability)
+        raise AdminError("仅主管理员可执行此操作", 403)
+
+
+def _is_primary_email(email):
+    return bool(PRIMARY_ADMIN_EMAIL and (email or "").strip().lower() == PRIMARY_ADMIN_EMAIL)
+
+
+def _target_user_email(user_id):
+    r = _admin_raw("GET", "/admin/users")
+    if r.status_code != 200:
+        raise AdminError("无法校验目标用户，请稍后重试", 502)
+    try:
+        users = r.json()
+    except Exception:
+        raise AdminError("用户数据解析失败", 502)
+    if not isinstance(users, list):
+        raise AdminError("用户数据格式异常", 502)
+    for u in users:
+        if isinstance(u, dict) and str(u.get("id") or "") == str(user_id):
+            return str(u.get("email") or "").strip().lower()
+    return ""
+
+
+def _guard_target_user(user_id, capability):
+    """普通管理员不能对主管理员账号执行任何用户操作。"""
+    if current_role() == "primary":
+        return
+    if _is_primary_email(_target_user_email(user_id)):
+        audit("authz.denied", target=user_id, detail=capability + ":primary_admin_target")
+        raise AdminError("主管理员账号受保护，普通管理员不能操作", 403)
 
 
 def current_session():
@@ -500,7 +552,8 @@ def logout():
 # ---------- 路由：自定义管理后台 API ----------
 @app.get(BASE_PATH + "/api/me")
 def api_me():
-    return jsonify(ok=True, email=current_email())
+    email = current_email()
+    return jsonify(ok=True, email=email, role=admin_role(email))
 
 
 @app.get(BASE_PATH + "/api/audit")
@@ -648,8 +701,13 @@ def api_users_get():
         except Exception:
             overview = {}
         out = []
+        viewer_role = current_role()
+        viewer_email = (current_email() or "").strip().lower()
         for u in users:
             uid = str(u.get("id") or "")
+            email = (u.get("email") or "").strip()
+            role = admin_role(email)
+            protected = bool(role == "primary" and viewer_role != "primary")
             ov = overview.get(uid, {})
             actions = set(ov.get("actions") or [])
             if not actions:
@@ -660,6 +718,12 @@ def api_users_get():
                 actions.add("disable" if u.get("userEnabled") else "enable")
                 if not u.get("emailVerified"):
                     actions.add("resend_invite")
+            if protected:
+                actions = set()
+            elif viewer_role != "primary":
+                actions.discard("delete")
+            elif role == "primary" and email.lower() == viewer_email:
+                actions.discard("delete")
             orgs = ov.get("orgs") or []
             if not orgs:
                 for o in (u.get("organizations") or []):
@@ -671,7 +735,9 @@ def api_users_get():
                         })
             out.append({
                 "id": uid,
-                "email": u.get("email") or "",
+                "email": email,
+                "admin_role": role,
+                "protected": protected,
                 "name": u.get("name") or "",
                 "culture": u.get("culture") or "",
                 "email_verified": bool(u.get("emailVerified")),
@@ -725,6 +791,7 @@ def api_users_org_type():
             raise AdminError("用户或组织标识不正确", 400)
         if user_type not in ("0", "1", "2", "3", "4"):
             raise AdminError("角色类型不正确", 400)
+        _guard_target_user(user_uuid, "users.org_type")
         r = _admin_raw("POST", "/admin/users/org_type", {
             "user_uuid": user_uuid, "org_uuid": org_uuid, "user_type": user_type,
         })
@@ -750,6 +817,14 @@ def api_users_action(user_id, action):
         }
         if action not in mapping:
             raise AdminError("不支持的操作", 404)
+        if action == "delete":
+            if current_role() != "primary":
+                audit("authz.denied", target=user_id, detail="users.delete")
+                raise AdminError("仅主管理员可删除用户", 403)
+            target_email = _target_user_email(user_id)
+            if _is_primary_email(target_email) and target_email == (current_email() or "").strip().lower():
+                raise AdminError("主管理员不能删除自己的账号", 403)
+        _guard_target_user(user_id, "users." + action)
         method, path = mapping[action]
         r = _admin_raw(method, path.format(id=user_id), {})
         resp = _ok_response(r)
@@ -769,6 +844,7 @@ def api_orgs_get():
 @app.post(BASE_PATH + "/api/orgs/<org_uuid>/delete")
 def api_orgs_delete(org_uuid):
     def run():
+        _require_primary("orgs.delete")
         if not UUID_RE.match(org_uuid):
             raise AdminError("组织标识不正确", 400)
         r = _admin_raw("POST", f"/admin/organizations/{org_uuid}/delete", {})
@@ -913,6 +989,7 @@ def api_backup_run_restore(run_id):
 @app.post(BASE_PATH + "/api/backups/runs/<int:run_id>/delete")
 def api_backup_run_delete(run_id):
     def run():
+        _require_primary("backup.run.delete")
         res = backups.delete_run(run_id)
         audit("backup.run.delete", target=str(run_id))
         return jsonify(res)
@@ -1111,6 +1188,7 @@ def api_backup_encryption_get():
 @app.post(BASE_PATH + "/api/backups/encryption")
 def api_backup_encryption_set():
     def run():
+        _require_primary("backup.key.set")
         d = request.get_json(silent=True) or {}
         passphrase = str(d.get("passphrase") or "").strip()
         backups.set_backup_key(passphrase)
@@ -1122,6 +1200,7 @@ def api_backup_encryption_set():
 @app.post(BASE_PATH + "/api/backups/encryption/generate")
 def api_backup_encryption_generate():
     def run():
+        _require_primary("backup.key.generate")
         key = backups.generate_backup_key()
         audit("backup.key.generate", detail="生成随机备份加密密钥")
         return jsonify(ok=True, configured=True, passphrase=key)
@@ -1131,6 +1210,7 @@ def api_backup_encryption_generate():
 @app.post(BASE_PATH + "/api/backups/encryption/reveal")
 def api_backup_encryption_reveal():
     def run():
+        _require_primary("backup.key.reveal")
         key = backups.get_backup_key()
         if not key:
             raise backups.BackupError("尚未配置备份加密密钥")
@@ -1141,6 +1221,9 @@ def api_backup_encryption_reveal():
 
 @app.get(BASE_PATH + "/api/backups/encryption/export")
 def api_backup_encryption_export():
+    if current_role() != "primary":
+        audit("authz.denied", target=request.path, detail="backup.key.export")
+        return jsonify(ok=False, error="仅主管理员可查看或导出恢复密钥"), 403
     key = backups.get_backup_key()
     if not key:
         return jsonify(ok=False, error="尚未配置备份加密密钥"), 400
@@ -1216,6 +1299,11 @@ def admin_any(sub):
         if request.method == "GET":
             return redirect(BASE_PATH + "/")
         return jsonify(error="unauthorized"), 401
+    if current_role() != "primary":
+        audit("authz.denied", target=request.path, detail="official_admin_proxy")
+        if request.method == "GET":
+            return Response("仅主管理员可访问官方兼容入口", status=403, mimetype="text/plain; charset=utf-8")
+        return jsonify(error="forbidden"), 403
     if request.method not in ("GET", "HEAD", "OPTIONS"):
         origin = (request.headers.get("Origin") or "").strip()
         ref = (request.headers.get("Referer") or "").strip()

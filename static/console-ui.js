@@ -204,7 +204,10 @@ export function renderShell() {
           '<div class="user-dropdown" id="user-dropdown" hidden>' +
             '<div class="user-dropdown-head">' +
               '<span class="avatar">' + esc((state.email || 'A').slice(0, 1).toUpperCase()) + '</span>' +
-              '<span class="user-dropdown-email" title="' + esc(state.email) + '">' + esc(state.email || 'admin') + '</span>' +
+              '<span class="user-dropdown-info">' +
+                '<span class="user-dropdown-email" title="' + esc(state.email) + '">' + esc(state.email || 'admin') + '</span>' +
+                (state.adminRole ? '<span class="user-dropdown-role' + (state.adminRole === 'primary' ? ' primary' : '') + '">' + esc(t('role.' + state.adminRole)) + '</span>' : '') +
+              '</span>' +
             '</div>' +
             '<button type="button" class="user-dropdown-item" id="btn-logout-all">' + esc(t('common.logoutAll')) + '</button>' +
             '<button type="button" class="user-dropdown-item danger" id="btn-logout">' + esc(t('common.logout')) + '</button>' +

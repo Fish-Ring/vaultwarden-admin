@@ -146,6 +146,7 @@ export function boot() {
   $('#view').innerHTML = loadingHtml();
   api('/me').then(function (r) {
     state.email = r.email || '';
+    state.adminRole = r.role || '';
     renderShell();
     openPage(hashPage);
   }).catch(function () {

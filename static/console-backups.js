@@ -196,15 +196,20 @@ export function renderBackups() {
       '<div class="stat"><div class="stat-label">' + esc(t('backup.stat.enc')) + '</div><div class="stat-value" style="font-size:20px">' + esc(encOn ? t('backup.enc.configured') : t('backup.enc.notConfigured')) + '</div><div class="stat-sub">' + esc(encOn ? t('backup.stat.encOn') : t('backup.stat.encOff')) + '</div></div>' +
     '</div>';
 
+  var encBtns = '';
+  if (state.adminRole === 'primary') {
+    encBtns =
+      '<button type="button" class="btn btn-sm" id="btn-enc-set">' + esc(t('backup.enc.set')) + '</button>' +
+      '<button type="button" class="btn btn-sm" id="btn-enc-generate">' + esc(t('backup.enc.generate')) + '</button>' +
+      '<button type="button" class="btn btn-sm" id="btn-enc-reveal"' + (encOn ? '' : ' disabled') + '>' + esc(t('backup.enc.reveal')) + '</button>';
+  }
+  encBtns += '<button type="button" class="btn btn-sm" id="btn-notify-settings">' + esc(t('backup.notify.open')) + '</button>';
   var encHtml =
     '<div class="card" style="margin-top:12px"><div class="card-body backup-enc-row">' +
       '<div><div class="card-title">' + esc(t('backup.enc.title')) + '</div><div class="muted" style="font-size:12px;margin-top:4px">' + esc(t('backup.enc.hint')) + '</div></div>' +
       '<div class="card-extra">' +
         '<span class="tag ' + (encOn ? 'tag-green' : 'tag-default') + '">' + esc(encOn ? t('backup.enc.configured') : t('backup.enc.notConfigured')) + '</span>' +
-        '<button type="button" class="btn btn-sm" id="btn-enc-set">' + esc(t('backup.enc.set')) + '</button>' +
-        '<button type="button" class="btn btn-sm" id="btn-enc-generate">' + esc(t('backup.enc.generate')) + '</button>' +
-        '<button type="button" class="btn btn-sm" id="btn-enc-reveal"' + (encOn ? '' : ' disabled') + '>' + esc(t('backup.enc.reveal')) + '</button>' +
-        '<button type="button" class="btn btn-sm" id="btn-notify-settings">' + esc(t('backup.notify.open')) + '</button>' +
+        encBtns +
       '</div>' +
     '</div></div>';
 
@@ -234,10 +239,14 @@ export function renderBackups() {
       renderBackups();
     });
   });
-  $('#btn-notify-settings').addEventListener('click', openNotifyModal);
-  $('#btn-enc-set').addEventListener('click', openEncSetModal);
-  $('#btn-enc-generate').addEventListener('click', openEncGenerateModal);
-  $('#btn-enc-reveal').addEventListener('click', function () {
+  var notifyBtn = $('#btn-notify-settings');
+  if (notifyBtn) notifyBtn.addEventListener('click', openNotifyModal);
+  var encSetBtn = $('#btn-enc-set');
+  if (encSetBtn) encSetBtn.addEventListener('click', openEncSetModal);
+  var encGenBtn = $('#btn-enc-generate');
+  if (encGenBtn) encGenBtn.addEventListener('click', openEncGenerateModal);
+  var encRevealBtn = $('#btn-enc-reveal');
+  if (encRevealBtn) encRevealBtn.addEventListener('click', function () {
     api('/backups/encryption/reveal', { method: 'POST', body: {} }).then(function (r) {
       showBackupKeyModal(r.passphrase || '', t('backup.enc.revealTitle'));
     }).catch(function (e) { toast(e.message, 'error'); });
@@ -462,7 +471,7 @@ export function paintBackupRuns(body) {
           '<td><div class="cell-actions">' +
             (hasOk && !r.pruned ? '<button type="button" class="btn-text" data-run-act="download" data-id="' + r.id + '">' + esc(t('backup.download')) + '</button>' : '') +
             (canRestore ? '<button type="button" class="btn-text" data-run-act="restore" data-id="' + r.id + '">' + esc(t('backup.restore')) + '</button>' : '') +
-            '<button type="button" class="btn-text danger" data-run-act="del" data-id="' + r.id + '">' + esc(t('backup.delete')) + '</button>' +
+            (state.adminRole === 'primary' ? '<button type="button" class="btn-text danger" data-run-act="del" data-id="' + r.id + '">' + esc(t('backup.delete')) + '</button>' : '') +
           '</div></td>' +
         '</tr>';
       }).join('') +
@@ -634,7 +643,7 @@ export function showBackupKeyModal(key, title) {
       '<div class="field"><label class="field-label">' + esc(t('backup.enc.keyLabel')) + '</label>' +
       '<div class="field-row"><input class="input mono" id="enc-key-input" readonly value="' + esc(key) + '">' +
       '<button type="button" class="btn btn-sm" id="btn-enc-key-copy">' + esc(t('common.copy')) + '</button>' +
-      '<a class="btn btn-sm" id="btn-enc-key-download" href="' + BASE + '/api/backups/encryption/export">' + esc(t('backup.enc.download')) + '</a></div>' +
+      (state.adminRole === 'primary' ? '<a class="btn btn-sm" id="btn-enc-key-download" href="' + BASE + '/api/backups/encryption/export">' + esc(t('backup.enc.download')) + '</a>' : '') + '</div>' +
       '<div class="field-hint">' + esc(t('backup.enc.keyHint')) + '</div></div>',
     okText: t('common.done'),
     wide: true,

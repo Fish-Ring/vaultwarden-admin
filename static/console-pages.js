@@ -103,6 +103,8 @@ export function usersFiltered() {
     if (q.status === 'enabled' && !u.enabled) return false;
     if (q.status === 'disabled' && u.enabled) return false;
     if (q.status === '2fa' && !u.two_factor_enabled) return false;
+    if (q.type === 'platform' && u.admin_role) return false;
+    if (q.type === 'admin' && !u.admin_role) return false;
     return true;
   });
 }
@@ -126,6 +128,11 @@ export function renderUsers() {
           '<select class="select" id="users-status">' +
             ['all', 'enabled', 'disabled', '2fa'].map(function (s) {
               return '<option value="' + s + '"' + (state.usersQuery.status === s ? ' selected' : '') + '>' + esc(t('users.filter.' + s)) + '</option>';
+            }).join('') +
+          '</select>' +
+          '<select class="select" id="users-type">' +
+            ['all', 'platform', 'admin'].map(function (s) {
+              return '<option value="' + s + '"' + (state.usersQuery.type === s ? ' selected' : '') + '>' + esc(t('users.type.' + s)) + '</option>';
             }).join('') +
           '</select>' +
           '<button type="button" class="btn btn-sm" id="btn-users-clear">' + esc(t('common.cancel')) + '</button>' +
@@ -166,6 +173,8 @@ export function renderUsers() {
         rows.map(function (u) {
           var initial = (u.name || u.email || '?').slice(0, 1).toUpperCase();
           var tags = [];
+          if (u.admin_role === 'primary') tags.push('<span class="tag tag-blue">' + esc(t('users.tag.primaryAdmin')) + '</span>');
+          else if (u.admin_role === 'admin') tags.push('<span class="tag tag-cyan">' + esc(t('users.tag.admin')) + '</span>');
           if (u.two_factor_enabled) tags.push('<span class="tag tag-blue">' + esc(t('users.tag.2fa')) + '</span>');
           if (u.email_verified) tags.push('<span class="tag tag-green">' + esc(t('users.tag.verified')) + '</span>');
           else tags.push('<span class="tag tag-orange">' + esc(t('users.tag.unverified')) + '</span>');
@@ -177,6 +186,9 @@ export function renderUsers() {
               var meta = ROLE_META[String(o.type)] || { key: '', cls: 'tag-default' };
               var roleLabel = meta.key ? t(meta.key) : (o.type || '?');
               var orgName = o.name || t('users.unknownOrg');
+              if (u.protected) {
+                return '<span class="tag ' + meta.cls + '" title="' + esc(orgName) + '">' + esc(orgName) + ' · ' + esc(roleLabel) + '</span>';
+              }
               return '<button type="button" class="org-btn ' + meta.cls + '" data-org-role="' + esc(u.id) + '" data-org-uuid="' + esc(o.uuid) + '" data-org-name="' + esc(orgName) + '" data-org-type="' + esc(o.type) + '" title="' + esc(orgName) + '">' +
                 esc(orgName) + ' · ' + esc(roleLabel) + '</button>';
             }).join(' ');
@@ -185,6 +197,7 @@ export function renderUsers() {
           }
           var act = '';
           var actions = u.actions || [];
+          if (u.protected) actions = [];
           if (actions.indexOf('enable') >= 0) act += '<button type="button" class="btn-text" data-user-act="enable" data-uid="' + esc(u.id) + '">' + esc(t('users.act.enable')) + '</button>';
           if (actions.indexOf('disable') >= 0) act += '<button type="button" class="btn-text" data-user-act="disable" data-uid="' + esc(u.id) + '">' + esc(t('users.act.disable')) + '</button>';
           if (actions.indexOf('remove2fa') >= 0) act += '<button type="button" class="btn-text" data-user-act="remove2fa" data-uid="' + esc(u.id) + '">' + esc(t('users.act.remove2fa')) + '</button>';
@@ -200,7 +213,7 @@ export function renderUsers() {
             '<td>' + esc(u.entries || '—') + '</td>' +
             '<td>' + esc(u.attachments || '—') + '</td>' +
             '<td>' + orgHtml + '</td>' +
-            '<td><div class="cell-actions">' + act + '</div></td>' +
+            '<td><div class="cell-actions">' + (act || '<span class="muted">—</span>') + '</div></td>' +
           '</tr>';
         }).join('') +
       '</tbody></table></div>' + paginationHtml(totalCount, q, pages);
@@ -258,12 +271,19 @@ export function renderUsers() {
     state.usersQuery.page = 1;
     paintArea();
   });
+  $('#users-type').addEventListener('change', function (e) {
+    state.usersQuery.type = e.target.value;
+    state.usersQuery.page = 1;
+    paintArea();
+  });
   $('#btn-users-clear').addEventListener('click', function () {
     state.usersQuery.search = '';
     state.usersQuery.status = 'all';
+    state.usersQuery.type = 'all';
     state.usersQuery.page = 1;
     searchInput.value = '';
     $('#users-status').value = 'all';
+    $('#users-type').value = 'all';
     paintArea();
   });
   $('#btn-users-refresh').addEventListener('click', function () {
@@ -282,6 +302,7 @@ export function reloadUsersArea() {
 }
 
 export function handleUserAction(u, act) {
+  if (!u || u.protected) return;
   if (act === 'delete') {
     typedConfirmModal({
       title: t('users.deleteTitle'),
@@ -344,6 +365,7 @@ export function handleUserAction(u, act) {
 }
 
 export function openOrgRoleModal(user, org) {
+  if (!user || user.protected) return;
   var currentType = String(org.type);
   if (!ROLE_META[currentType]) currentType = '2';
   var body =
@@ -508,7 +530,7 @@ export function renderOrgs() {
         var cls = h && h.class ? h.class : '';
         var isAction = cls === 'vw-actions' || cls === 'vw-org-actions' || i === colCount - 1;
         if (isAction) {
-          tds.push('<td><button type="button" class="btn-text danger" data-org-delete="' + esc(r.uuid) + '"' + (!r.uuid ? ' disabled' : '') + '>' + esc(t('common.delete')) + '</button></td>');
+          tds.push('<td>' + (state.adminRole === 'primary' ? '<button type="button" class="btn-text danger" data-org-delete="' + esc(r.uuid) + '"' + (!r.uuid ? ' disabled' : '') + '>' + esc(t('common.delete')) + '</button>' : '<span class="muted">—</span>') + '</td>');
         } else if (i === 0) {
           var name = r.name || cells[i] || r.uuid;
           tds.push('<td><div class="cell-main">' + esc(name) + '</div>' + (r.uuid ? '<div class="cell-sub mono">' + esc(r.uuid) + '</div>' : '') + (r.billing_email ? '<div class="cell-sub">' + esc(r.billing_email) + '</div>' : '') + '</td>');
