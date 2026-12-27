@@ -5,6 +5,14 @@ import { api, confirmModal, openModal, toast } from './console-ui.js';
  * 页面：备份中心
  * ========================================================= */
 export function loadBackups() {
+  if (state.adminRole !== 'primary') {
+    return api('/backups/runs').then(function (r) {
+      state.cache.backups = {
+        destinations: [], plans: [], runs: (r && r.runs) || [], restores: [],
+        encryption: { configured: false }, notify: {}
+      };
+    });
+  }
   return Promise.all([
     api('/backups/destinations'),
     api('/backups/plans'),
@@ -176,6 +184,16 @@ export function checkInline(id, label, checked, disabled) {
 
 export function renderBackups() {
   var view = $('#view');
+  if (state.adminRole !== 'primary') {
+    state.backupQuery.tab = 'runs';
+    view.innerHTML =
+      '<div class="card">' +
+        '<div class="card-head"><div class="card-title">' + esc(t('backup.tab.runs')) + '</div></div>' +
+        '<div class="tab-body" id="backup-tab-body"></div>' +
+      '</div>';
+    paintBackupRuns($('#backup-tab-body'));
+    return;
+  }
   var d = backupData();
   var plans = d.plans || [];
   var dests = d.destinations || [];
@@ -423,35 +441,50 @@ export function paintBackupDestinations(body) {
 /* ---------- 备份历史 ---------- */
 export function paintBackupRuns(body) {
   var d = backupData();
+  var isPrimary = state.adminRole === 'primary';
   var list = d.runs || [];
   var sl = bqSlice('runs', list);
   var html =
     '<div class="toolbar backup-toolbar">' +
       '<button type="button" class="btn btn-sm" id="btn-runs-refresh">' + esc(t('backup.refresh')) + '</button>' +
-      '<span class="muted" style="font-size:12px">' + esc(t('backup.runs.note')) + '</span>' +
+      '<span class="muted" style="font-size:12px">' + esc(t(isPrimary ? 'backup.runs.note' : 'backup.runs.readonlyNote')) + '</span>' +
     '</div>';
   if (!list.length) {
     html += '<div class="empty">' + esc(t('backup.runs.empty')) + '</div>';
   } else {
-    html += '<div class="table-wrap"><table class="table" style="min-width:1080px"><thead><tr>' +
+    html += '<div class="table-wrap"><table class="table" style="min-width:' + (isPrimary ? 1080 : 860) + 'px"><thead><tr>' +
       '<th>' + esc(t('backup.col.time')) + '</th>' +
       '<th>' + esc(t('backup.col.source')) + '</th>' +
       '<th>' + esc(t('backup.col.file')) + '</th>' +
       '<th>' + esc(t('backup.col.encrypt')) + '</th>' +
       '<th>' + esc(t('backup.col.status')) + '</th>' +
-      '<th>' + esc(t('backup.col.result')) + '</th>' +
-      '<th>' + esc(t('backup.col.actions')) + '</th>' +
+      '<th>' + esc(t(isPrimary ? 'backup.col.result' : 'backup.col.resultReadonly')) + '</th>' +
+      (isPrimary ? '<th>' + esc(t('backup.col.actions')) + '</th>' : '') +
       '</tr></thead><tbody>' +
       sl.rows.map(function (r) {
         var dests = r.destinations || [];
         var hasOk = dests.some(function (x) { return x.status === 'success'; });
         var source = r.trigger === 'schedule' ? t('backup.trigger.schedule') : t('backup.trigger.manual');
         if (r.plan_id) source = (r.plan_name || t('backup.trigger.planFallback', { id: r.plan_id })) + ' · ' + source;
-        var destHtml = dests.length ? dests.map(function (x) {
-          var cls = x.status === 'success' ? 'tag-green' : (x.status === 'pruned' ? 'tag-default' : 'tag-red');
-          var lbl = x.status === 'success' ? '✓' : (x.status === 'pruned' ? t('backup.status.pruned') : '✗');
-          return '<span class="tag ' + cls + '" title="' + esc(x.error || x.remote_path || '') + '">' + esc(x.name) + ' ' + lbl + '</span>';
-        }).join(' ') : '<span class="muted">—</span>';
+        var destHtml = '<span class="muted">—</span>';
+        if (isPrimary) {
+          if (dests.length) {
+            destHtml = dests.map(function (x) {
+              var cls = x.status === 'success' ? 'tag-green' : (x.status === 'pruned' ? 'tag-default' : 'tag-red');
+              var lbl = x.status === 'success' ? '✓' : (x.status === 'pruned' ? t('backup.status.pruned') : '✗');
+              return '<span class="tag ' + cls + '" title="' + esc(x.error || x.remote_path || '') + '">' + esc(x.name) + ' ' + lbl + '</span>';
+            }).join(' ');
+          }
+        } else {
+          var total = r.dest_total || 0;
+          var ok = r.dest_ok || 0;
+          var failed = r.dest_failed || 0;
+          if (total > 0) {
+            destHtml = '<span class="tag ' + (failed > 0 ? 'tag-orange' : 'tag-green') + '">' + esc(t('backup.destSummary', { ok: ok, total: total })) + '</span>';
+          } else if (r.pruned) {
+            destHtml = '<span class="tag tag-default">' + esc(t('backup.status.pruned')) + '</span>';
+          }
+        }
         var canRestore = hasOk && !r.pruned;
         var meta = r.meta || {};
         var metaBits = [];
@@ -466,13 +499,13 @@ export function paintBackupRuns(body) {
             '<div class="cell-sub"><span class="tag ' + (r.backup_type === 'full' ? 'tag-blue' : 'tag-default') + '">' + esc(backupKindLabel(r.backup_type)) + '</span>' +
             (r.size_bytes ? ' · ' + esc(backupSize(r.size_bytes)) : '') + (metaBits.length ? ' · ' + esc(metaBits.join(' · ')) : '') + '</div></td>' +
           '<td><span class="tag ' + (r.encrypted ? 'tag-blue' : 'tag-default') + '">' + esc(r.encrypted ? t('backup.encrypted') : t('backup.plain')) + '</span></td>' +
-          '<td>' + backupStatusTag(r.status, r.pruned) + (r.error ? '<div class="cell-sub" style="color:var(--danger);max-width:240px">' + esc(r.error) + '</div>' : '') + '</td>' +
+          '<td>' + backupStatusTag(r.status, r.pruned) + (isPrimary && r.error ? '<div class="cell-sub" style="color:var(--danger);max-width:240px">' + esc(r.error) + '</div>' : '') + '</td>' +
           '<td><div class="tags">' + destHtml + '</div></td>' +
-          '<td><div class="cell-actions">' +
+          (isPrimary ? '<td><div class="cell-actions">' +
             (hasOk && !r.pruned ? '<button type="button" class="btn-text" data-run-act="download" data-id="' + r.id + '">' + esc(t('backup.download')) + '</button>' : '') +
             (canRestore ? '<button type="button" class="btn-text" data-run-act="restore" data-id="' + r.id + '">' + esc(t('backup.restore')) + '</button>' : '') +
-            (state.adminRole === 'primary' ? '<button type="button" class="btn-text danger" data-run-act="del" data-id="' + r.id + '">' + esc(t('backup.delete')) + '</button>' : '') +
-          '</div></td>' +
+            '<button type="button" class="btn-text danger" data-run-act="del" data-id="' + r.id + '">' + esc(t('backup.delete')) + '</button>' +
+          '</div></td>' : '') +
         '</tr>';
       }).join('') +
       '</tbody></table></div>';
@@ -482,6 +515,7 @@ export function paintBackupRuns(body) {
   bindBqPager(body, 'runs', function () { paintBackupRuns(body); });
   var refBtn = $('#btn-runs-refresh', body);
   if (refBtn) refBtn.addEventListener('click', function () { reloadBackups(); });
+  if (!isPrimary) return;
   $$('[data-run-act]', body).forEach(function (b) {
     b.addEventListener('click', function () {
       var id = parseInt(b.getAttribute('data-id'), 10);
@@ -1160,7 +1194,7 @@ export function openNotifyModal() {
         '<input class="input" id="nt-smtp-from" value="' + esc(val('smtp_from')) + '" placeholder="Vaultwarden <vw@example.com>"></div>' +
       '</div>' +
       '<div class="field" style="max-width:520px"><label class="field-label">' + esc(t('backup.notify.smtpTo')) + '</label>' +
-      '<input class="input" id="nt-smtp-to" value="' + esc(val('smtp_to')) + '" placeholder="you@example.com"></div>' +
+      '<input class="input" id="nt-smtp-to" value="' + esc(val('smtp_to')) + '" placeholder="you@example.com, ops@example.com"></div>' +
       '<div class="card-extra" style="justify-content:flex-start">' +
         '<button type="button" class="btn btn-sm" id="nt-test">' + esc(t('backup.notify.test')) + '</button>' +
       '</div>',

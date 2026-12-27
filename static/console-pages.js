@@ -702,6 +702,10 @@ export function renderSettings() {
       '</div>' +
     '</div>';
 
+  var dbBtns = state.adminRole === 'primary'
+    ? '<button type="button" class="btn" id="btn-backup">' + esc(t('settings.backup')) + '</button>'
+    : '';
+  dbBtns += '<button type="button" class="btn btn-danger-ghost" id="btn-reset">' + esc(t('settings.reset')) + '</button>';
   view.innerHTML =
     langCard +
     '<div class="card">' +
@@ -719,8 +723,7 @@ export function renderSettings() {
       '<div class="card-head"><div class="card-title">' + esc(t('settings.database')) + '</div></div>' +
       '<div class="card-body">' +
         '<div class="actions-row">' +
-          '<button type="button" class="btn" id="btn-backup">' + esc(t('settings.backup')) + '</button>' +
-          '<button type="button" class="btn btn-danger-ghost" id="btn-reset">' + esc(t('settings.reset')) + '</button>' +
+          dbBtns +
         '</div>' +
         '<div class="field-hint" style="margin-top:8px">' + esc(t('settings.databaseHint')) + '</div>' +
       '</div>' +
@@ -893,8 +896,9 @@ export function bindSettingsEvents() {
     });
   });
 
-  $('#btn-backup').addEventListener('click', function () {
-    var btn = $('#btn-backup');
+  var backupBtn = $('#btn-backup');
+  if (backupBtn) backupBtn.addEventListener('click', function () {
+    var btn = backupBtn;
     btn.disabled = true;
     api('/settings/backup', { method: 'POST', body: {} }).then(function (r) {
       toast((r && r.message) || t('settings.backupDone'), 'success');
@@ -991,15 +995,17 @@ export function renderDiagnostics() {
       '<div class="card-head"><div class="card-title">' + esc(t('diag.checks')) + '</div><div class="card-extra"><button type="button" class="btn btn-sm" id="btn-diag-rerun">' + esc(t('diag.rerunChecks')) + '</button></div></div>' +
       '<div class="card-body" id="diag-checks">' + loadingHtml(t('diag.loadingChecks')) + '</div>' +
     '</div>' +
-    '<div class="card">' +
-      '<div class="card-head"><div class="card-title">' + esc(t('diag.support')) + '</div>' +
-        '<div class="card-extra"><button type="button" class="btn" id="btn-support-gen">' + esc(t('diag.supportBtn')) + '</button><button type="button" class="btn" id="btn-support-copy" disabled>' + esc(t('diag.copySupport')) + '</button></div>' +
-      '</div>' +
-      '<div class="card-body">' +
-        '<div class="field-hint" style="margin-top:0">' + esc(t('diag.supportHint')) + '</div>' +
-        '<textarea class="textarea support-box mono" id="support-box" readonly placeholder="—"></textarea>' +
-      '</div>' +
-    '</div>';
+    (state.adminRole === 'primary'
+      ? '<div class="card">' +
+          '<div class="card-head"><div class="card-title">' + esc(t('diag.support')) + '</div>' +
+            '<div class="card-extra"><button type="button" class="btn" id="btn-support-gen">' + esc(t('diag.supportBtn')) + '</button><button type="button" class="btn" id="btn-support-copy" disabled>' + esc(t('diag.copySupport')) + '</button></div>' +
+          '</div>' +
+          '<div class="card-body">' +
+            '<div class="field-hint" style="margin-top:0">' + esc(t('diag.supportHint')) + '</div>' +
+            '<textarea class="textarea support-box mono" id="support-box" readonly placeholder="—"></textarea>' +
+          '</div>' +
+        '</div>'
+      : '');
 
   var refresh = $('#btn-diag-refresh');
   refresh.addEventListener('click', function () {
@@ -1007,8 +1013,10 @@ export function renderDiagnostics() {
     loadDiagnostics().then(function () { renderDiagnostics(); }).catch(function (e) { toast(e.message, 'error'); refresh.disabled = false; });
   });
   $('#btn-diag-rerun').addEventListener('click', runDiagChecks);
-  $('#btn-support-gen').addEventListener('click', generateSupport);
-  $('#btn-support-copy').addEventListener('click', copySupport);
+  var supportGenBtn = $('#btn-support-gen');
+  if (supportGenBtn) supportGenBtn.addEventListener('click', generateSupport);
+  var supportCopyBtn = $('#btn-support-copy');
+  if (supportCopyBtn) supportCopyBtn.addEventListener('click', copySupport);
   runDiagChecks();
 }
 

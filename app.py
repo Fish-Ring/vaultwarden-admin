@@ -219,6 +219,12 @@ def _guard_console_api():
         return jsonify(ok=False, error="登录已失效，请重新登录"), 401
     if request.method not in ("GET", "HEAD", "OPTIONS") and request.headers.get("X-VW-Admin") != "1":
         return jsonify(ok=False, error="请求校验失败，请刷新页面后重试"), 403
+    # 备份配置、存储目标、下载、恢复等全部敏感接口仅主管理员可用；
+    # 普通管理员只允许读取脱敏后的备份历史摘要。
+    if path.startswith(prefix + "backups/") and current_role() != "primary":
+        if not (request.method == "GET" and path == prefix + "backups/runs"):
+            audit("authz.denied", target=path, detail="backup.access")
+            return jsonify(ok=False, error="仅主管理员可访问备份配置与文件"), 403
     return None
 
 
@@ -413,6 +419,30 @@ def _handle_api(fn):
         return jsonify(ok=False, error=f"处理失败：{e}"), 500
 
 
+def _backup_run_summary(r):
+    """普通管理员可见的备份历史摘要：不暴露存储目标、路径、错误详情和校验值。"""
+    dests = r.get("destinations") if isinstance(r.get("destinations"), list) else []
+    dest_ok = sum(1 for x in dests if isinstance(x, dict) and x.get("status") == "success")
+    dest_failed = sum(1 for x in dests if isinstance(x, dict) and x.get("status") not in ("success", "pruned"))
+    return {
+        "id": r.get("id"),
+        "plan_id": r.get("plan_id"),
+        "plan_name": r.get("plan_name") or "",
+        "trigger": r.get("trigger") or "",
+        "backup_type": r.get("backup_type") or "db",
+        "created_at": r.get("created_at") or "",
+        "file_name": r.get("file_name") or "",
+        "size_bytes": r.get("size_bytes") or 0,
+        "encrypted": bool(r.get("encrypted")),
+        "pruned": bool(r.get("pruned")),
+        "status": r.get("status") or "",
+        "duration_ms": r.get("duration_ms") or 0,
+        "dest_total": len(dests),
+        "dest_ok": dest_ok,
+        "dest_failed": dest_failed,
+    }
+
+
 # ---------- 路由：登录页 / 控制台静态资源 ----------
 @app.get("/healthz")
 def healthz():
@@ -587,7 +617,11 @@ def api_audit():
 def api_settings_get():
     def run():
         html = _admin_html("/admin")
-        return jsonify(ok=True, data=parse_settings(html))
+        parsed = parse_settings(html)
+        if current_role() != "primary":
+            # 普通管理员不返回只读环境信息（数据库路径、数据目录、密钥文件名等）
+            parsed["groups"] = [g for g in (parsed.get("groups") or []) if g.get("id") != "readonly"]
+        return jsonify(ok=True, data=parsed)
     return _handle_api(run)
 
 
@@ -662,6 +696,7 @@ def api_settings_reset():
 @app.post(BASE_PATH + "/api/settings/backup")
 def api_settings_backup():
     def run():
+        _require_primary("settings.backup_db")
         r = _admin_raw("POST", "/admin/config/backup_db", {})
         resp = _ok_response(r)
         audit("settings.backup_db", detail="官方数据库备份")
@@ -869,6 +904,7 @@ def api_diagnostics():
 @app.get(BASE_PATH + "/api/diagnostics/support")
 def api_diagnostics_support():
     def run():
+        _require_primary("diagnostics.support")
         r = _admin_raw("GET", "/admin/diagnostics/config")
         if r.status_code != 200:
             raise AdminError(_error_text(r), 400)
@@ -972,7 +1008,10 @@ def api_backup_run():
 @app.get(BASE_PATH + "/api/backups/runs")
 def api_backup_runs():
     def run():
-        return jsonify(ok=True, runs=backups.list_runs())
+        runs = backups.list_runs()
+        if current_role() != "primary":
+            runs = [_backup_run_summary(r) for r in runs]
+        return jsonify(ok=True, runs=runs)
     return _handle_api(run)
 
 

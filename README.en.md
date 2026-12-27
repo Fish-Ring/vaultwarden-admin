@@ -124,14 +124,18 @@ Multiple admins are configured through `ADMIN_EMAIL` in `.env`; there is no admi
 | --- | --- | --- |
 | Sign in; view overview / users / organizations / diagnostics / audit | ✓ | ✓ |
 | Routine user operations (invite, resend invite, force sync, reset 2FA, revoke sessions, enable / disable, change organization role) | ✓ | ✓, except targets that are the primary admin |
-| System settings, SMTP, reset configuration | ✓ | ✓ |
-| View and manage backup plans, destinations, and notification settings | ✓ | ✓ |
-| Manual backup, view / download backups, import, restore, cancel or delete restore staging | ✓ | ✓ |
+| System settings, SMTP test, reset configuration | ✓ | ✓ (read-only environment settings hidden) |
+| Database backup (official database backup), generate / copy support info | ✓ | ✗ |
+| View / manage backup plans, destinations, and notification settings | ✓ | ✗ |
+| Manual backup | ✓ | ✗ |
+| View backup history | ✓ full details | ✓ read-only summary (time, plan, type, status, file size, succeeded target count) |
+| Download / import / restore backups, cancel or delete restore staging | ✓ | ✗ |
 | Delete users / delete organizations / delete backup history | ✓ | ✗ |
-| Change encryption policy, generate / replace keys, view / export recovery key | ✓ | ✗ (can only see whether encryption is enabled) |
+| Change encryption policy, generate / replace keys, view / export recovery key | ✓ | ✗ |
 | Official `/admin/*` compatibility proxy | ✓ | ✗ (`/admin` root still redirects to the console) |
 
 - Every user operation targeting the primary admin account is rejected server-side for regular admins, and those action controls are hidden in the user list.
+- Regular admins are rejected server-side from backup configuration, destinations, notifications, encryption, download, restore, and chunked import APIs; backup history omits destination details, error details, checksums, and metadata.
 - The users **Account type** filter offers **All / Platform users / Administrators**, and user rows show a **Primary admin** or **Admin** tag.
 - The primary admin cannot delete their own account.
 
@@ -149,7 +153,7 @@ Multiple admins are configured through `ADMIN_EMAIL` in `.env`; there is no admi
   - Schedules: manual / daily / weekly / hourly interval, retention by count and days, SQLite lease and downtime catch-up.
   - Encryption: optional streaming AES-256-GCM (`VWBK2`, compatible with legacy `VWBK1`), exportable recovery key, standalone offline `vw-decrypt`.
   - Upload & restore: verify remote size and retry; 8 MiB chunked uploads by default; staged validation then one-click restore with pre-restore copy and automatic rollback on failure.
-  - Notifications: reuses Vaultwarden system SMTP by default or uses a custom SMTP config; Webhook plus failure, partial failure, and success notifications with a test action.
+  - Notifications: reuses Vaultwarden system SMTP by default or uses a custom SMTP config; multiple recipients are supported (English / Chinese commas, semicolons, or newlines); Webhook plus failure, partial failure, and success notifications with a test action.
 
 ## Backup and offline restore
 
@@ -190,11 +194,11 @@ docker run --rm \
   vaultwarden-admin:test -m unittest discover -s tests -v
 ```
 
-47 `unittest` tests cover encryption/decryption, archive safety, offline decryption, sessions and rate limiting, multi-admin roles and permissions, restore state reconciliation, 2FA challenges, audit logging, scheduled backup history, chunked uploads, notifications and system SMTP reuse, scheduler leases, config key migration, upload verification/retry, and WebDAV identity size checks plus PROPFIND fallback.
+51 `unittest` tests cover encryption/decryption, archive safety, offline decryption, sessions and rate limiting, multi-admin roles and permissions, sensitive config isolation, sanitized backup history, multiple notification recipients, restore state reconciliation, 2FA challenges, audit logging, scheduled backup history, chunked uploads, notifications and system SMTP reuse, scheduler leases, config key migration, upload verification/retry, and WebDAV identity size checks plus PROPFIND fallback.
 
 ## API overview
 
-Endpoints live under `BASE_PATH + "/api/"` and require the session cookie except login endpoints; non-GET requests require `X-VW-Admin: 1`. Main groups: auth (`login`, `login/2fa`, `logout`, `logout-all`, `me`), audit, settings (including reset / backup / SMTP test), users and organizations, diagnostics, and backups (destinations, plans, runs, download, restore, chunked import, notifications, encryption keys). See `app.py` and `backup_core/restore.py` for the full route list.
+Endpoints live under `BASE_PATH + "/api/"` and require the session cookie except login endpoints; non-GET requests require `X-VW-Admin: 1`. Main groups: auth (`login`, `login/2fa`, `logout`, `logout-all`, `me`), audit, settings (including reset / backup / SMTP test), users and organizations, diagnostics, and backups (destinations, plans, runs, download, restore, chunked import, notifications, encryption keys). Regular admins can only access the sanitized `GET backups/runs` history; other backup and sensitive configuration endpoints are primary-admin only. See `app.py` and `backup_core/restore.py` for the full route list.
 
 ## Known limitations
 

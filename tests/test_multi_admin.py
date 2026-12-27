@@ -99,25 +99,44 @@ class MultiAdminPermissionTest(unittest.TestCase):
         self.assertEqual(me["role"], "admin")
         self.assertEqual(me["email"], SECOND)
 
-    def test_ordinary_admin_is_blocked_from_primary_only_capabilities(self):
+    def test_ordinary_admin_is_blocked_from_sensitive_backup_and_config(self):
         c = self._login_as(SECOND)
         h = {"X-VW-Admin": "1"}
         with mock.patch.object(app_module, "_admin_raw") as admin_raw, \
              mock.patch.object(app_module, "_proxy_admin") as proxy, \
              mock.patch.object(app_module.backups, "get_backup_key", return_value=None):
-            # 禁止删除用户 / 组织 / 备份历史
+            # 禁止查看 / 下载备份、存储目标、计划、恢复、通知与加密配置
+            for method, path in (
+                ("get", "/vw-admin/api/backups/destinations"),
+                ("post", "/vw-admin/api/backups/destinations/test"),
+                ("get", "/vw-admin/api/backups/plans"),
+                ("get", "/vw-admin/api/backups/restores"),
+                ("get", "/vw-admin/api/backups/notify"),
+                ("get", "/vw-admin/api/backups/encryption"),
+                ("get", "/vw-admin/api/backups/runs/1/download"),
+            ):
+                r = c.post(path, json={}, headers=h) if method == "post" else c.get(path, headers=h)
+                self.assertEqual(r.status_code, 403, f"{method} {path} -> {r.status_code}")
+            for path in (
+                "/vw-admin/api/backups/run",
+                "/vw-admin/api/backups/import",
+                "/vw-admin/api/backups/import/chunk/init",
+                "/vw-admin/api/backups/notify/test",
+                "/vw-admin/api/backups/restores/1/run",
+            ):
+                r = c.post(path, json={}, headers=h)
+                self.assertEqual(r.status_code, 403, f"post {path} -> {r.status_code}")
+            # 禁止删除用户 / 组织 / 备份历史，修改加密策略与恢复密钥
             self.assertEqual(c.post(f"/vw-admin/api/users/{REGULAR_ID}/delete", json={}, headers=h).status_code, 403)
             self.assertEqual(c.post(f"/vw-admin/api/orgs/{ORG_ID}/delete", json={}, headers=h).status_code, 403)
             self.assertEqual(c.post("/vw-admin/api/backups/runs/1/delete", json={}, headers=h).status_code, 403)
-            # 禁止修改加密策略、生成/查看/导出恢复密钥
             self.assertEqual(c.post("/vw-admin/api/backups/encryption", json={"passphrase": "new-passphrase"}, headers=h).status_code, 403)
             self.assertEqual(c.post("/vw-admin/api/backups/encryption/generate", json={}, headers=h).status_code, 403)
             self.assertEqual(c.post("/vw-admin/api/backups/encryption/reveal", json={}, headers=h).status_code, 403)
             self.assertEqual(c.get("/vw-admin/api/backups/encryption/export").status_code, 403)
-            # 可查看加密是否开启（仅布尔状态）
-            r = c.get("/vw-admin/api/backups/encryption")
-            self.assertEqual(r.status_code, 200)
-            self.assertIs(r.get_json()["configured"], False)
+            # 禁止官方数据库备份和会泄露原始配置的诊断支持导出
+            self.assertEqual(c.post("/vw-admin/api/settings/backup", json={}, headers=h).status_code, 403)
+            self.assertEqual(c.get("/vw-admin/api/diagnostics/support").status_code, 403)
             # 官方 /admin/* 兼容入口不可访问，根路径仍跳回自建后台
             self.assertEqual(c.get("/admin/config").status_code, 403)
             self.assertEqual(c.post("/admin/test", data="x", headers={"Origin": "http://localhost"}).status_code, 403)
@@ -125,8 +144,8 @@ class MultiAdminPermissionTest(unittest.TestCase):
             proxy.assert_not_called()
             admin_raw.assert_not_called()
 
-    def test_ordinary_admin_can_use_settings_and_backup_operations(self):
-        c = self._login_as(SECOND)
+    def test_primary_admin_can_use_settings_and_backup_operations(self):
+        c = self._login_as(PRIMARY)
         h = {"X-VW-Admin": "1"}
         with mock.patch.object(app_module.backups, "save_destination", return_value={"id": 7, "name": "d1"}) as save_dest, \
              mock.patch.object(app_module.backups, "run_backup", return_value={"id": 9, "backup_type": "full", "status": "success"}) as run_backup:
@@ -144,6 +163,71 @@ class MultiAdminPermissionTest(unittest.TestCase):
             r = c.post("/vw-admin/api/settings/reset", json={"confirm": "DELETE"}, headers=h)
             self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
             admin_raw.assert_called_once_with("POST", "/admin/config/delete", {})
+
+    def test_ordinary_admin_reads_only_sanitized_backup_history(self):
+        sample = {
+            "id": 9, "plan_id": 1, "plan_name": "每日自动备份", "trigger": "schedule",
+            "backup_type": "full", "created_at": "2026-12-27T16:51:21+08:00",
+            "file_name": "vaultwarden-full-20261227-165100.tar.gz.enc",
+            "size_bytes": 71471, "sha256": "sensitive-sha256", "encrypted": True,
+            "status": "partial", "error": "infini-cloud.net: 远端错误", "duration_ms": 1200,
+            "destinations": [
+                {"destination_id": 3, "name": "infini-cloud.net", "status": "failed", "remote_path": "/secret/a", "error": "fail"},
+                {"destination_id": 1, "name": "本地备份", "status": "success", "remote_path": "/backups/a", "error": ""},
+                {"destination_id": 4, "name": "坚果云", "status": "pruned", "remote_path": "", "error": ""},
+            ],
+            "meta": {"attachments_files": 2}, "pruned": False,
+        }
+        ordinary = self._login_as(SECOND)
+        with mock.patch.object(app_module.backups, "list_runs", return_value=[sample]):
+            r = ordinary.get("/vw-admin/api/backups/runs")
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        row = r.get_json()["runs"][0]
+        self.assertEqual(row["status"], "partial")
+        self.assertEqual(row["plan_name"], "每日自动备份")
+        self.assertEqual(row["dest_total"], 3)
+        self.assertEqual(row["dest_ok"], 1)
+        self.assertEqual(row["dest_failed"], 1)
+        for key in ("destinations", "error", "sha256", "meta"):
+            self.assertNotIn(key, row)
+
+        primary = self._login_as(PRIMARY)
+        with mock.patch.object(app_module.backups, "list_runs", return_value=[sample]):
+            r = primary.get("/vw-admin/api/backups/runs")
+        self.assertEqual(r.status_code, 200)
+        full = r.get_json()["runs"][0]
+        self.assertIn("destinations", full)
+        self.assertIn("error", full)
+        self.assertEqual(full["sha256"], "sensitive-sha256")
+
+    def test_ordinary_settings_response_hides_readonly_environment(self):
+        with mock.patch.object(app_module, "_admin_raw", return_value=_FakeResp(200, text="")), \
+             mock.patch.object(app_module, "parse_settings", side_effect=lambda html: {"groups": [
+                 {"id": "settings", "fields": [{"name": "domain"}]},
+                 {"id": "readonly", "fields": [{"name": "database_url"}, {"name": "data_folder"}]},
+             ]}):
+            ordinary = self._login_as(SECOND)
+            r = ordinary.get("/vw-admin/api/settings")
+            self.assertEqual(r.status_code, 200)
+            self.assertEqual([g["id"] for g in r.get_json()["data"]["groups"]], ["settings"])
+
+            primary = self._login_as(PRIMARY)
+            r = primary.get("/vw-admin/api/settings")
+            self.assertEqual(r.status_code, 200)
+            self.assertEqual([g["id"] for g in r.get_json()["data"]["groups"]], ["settings", "readonly"])
+
+    def test_primary_admin_can_backup_database_and_generate_support_info(self):
+        c = self._login_as(PRIMARY)
+        h = {"X-VW-Admin": "1"}
+        with mock.patch.object(app_module, "_admin_raw", return_value=_FakeResp(200, {})) as admin_raw:
+            r = c.post("/vw-admin/api/settings/backup", json={}, headers=h)
+            self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+            admin_raw.assert_called_once_with("POST", "/admin/config/backup_db", {})
+        with mock.patch.object(app_module, "_admin_raw", return_value=_FakeResp(200, {"admin_token": "masked-in-test"})) as admin_raw:
+            r = c.get("/vw-admin/api/diagnostics/support")
+            self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+            self.assertEqual(r.get_json()["data"]["admin_token"], "masked-in-test")
+            admin_raw.assert_called_once_with("GET", "/admin/diagnostics/config")
 
     def test_ordinary_admin_cannot_touch_primary_account(self):
         c = self._login_as(SECOND)

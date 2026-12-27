@@ -192,6 +192,33 @@ class BackupRound2Test(_BackupIsolatedTest):
         self.assertEqual(sent["login"], ("u", "smtp-secret"))
         self.assertIn("a@example.test", sent["to"])
 
+    def test_notify_multiple_recipients_support_chinese_separators(self):
+        pub = backup.save_notify_config({
+            "enabled": True, "notify_success": False, "smtp_host": "smtp.example.test",
+            "smtp_port": 587, "smtp_security": "starttls", "smtp_username": "u",
+            "smtp_password": "smtp-secret", "smtp_from": "vw@example.test",
+            "smtp_to": "a@example.test，b@example.test；c@example.test", "webhook_url": "",
+        })
+        self.assertEqual(pub["smtp_to"], "a@example.test, b@example.test, c@example.test")
+        sent = {}
+
+        class FakeSMTP:
+            def __init__(self, host, port, timeout=None):
+                pass
+            def starttls(self, context=None):
+                pass
+            def login(self, u, p):
+                pass
+            def send_message(self, msg):
+                sent["to"] = msg["To"]
+            def quit(self):
+                pass
+
+        with mock.patch.object(smtplib, "SMTP", FakeSMTP):
+            res = backup.send_backup_notification("subject", "body", force=True)
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(sent["to"], "a@example.test, b@example.test, c@example.test")
+
     def test_notify_system_smtp_reuse_without_storing_password(self):
         from backup_core import notify as notify_mod
         old = notify_mod._system_smtp_resolver

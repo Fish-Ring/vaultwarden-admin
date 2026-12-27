@@ -22,6 +22,11 @@ NOTIFY_DEFAULTS = {
 _system_smtp_resolver = None
 
 
+def _parse_recipients(raw):
+    """解析收件人列表，兼容英文/中文逗号、分号与换行。"""
+    return [x.strip() for x in re.split(r"[,;，；\n]+", str(raw or "")) if x.strip()]
+
+
 def set_system_smtp_resolver(fn):
     """注册读取 Vaultwarden 系统 SMTP 的服务端回调（只在服务端调用，密码不下发浏览器）。"""
     global _system_smtp_resolver
@@ -160,10 +165,11 @@ def save_notify_config(payload):
             raise BackupError("Webhook 地址需为 http:// 或 https:// 开头")
     if cfg.get("smtp_source") == "custom" and cfg.get("smtp_host") and not cfg.get("smtp_to"):
         raise BackupError("配置 SMTP 时需填写收件人邮箱")
-    to_list = [x.strip() for x in str(cfg.get("smtp_to") or "").replace(";", ",").split(",") if x.strip()]
+    to_list = _parse_recipients(cfg.get("smtp_to"))
     for addr in to_list:
         if not re.match(r"^[^\s@]+@[^\s@]+\.[^\s@]+$", addr):
             raise BackupError(f"收件人邮箱格式不正确：{addr}")
+    cfg["smtp_to"] = ", ".join(to_list)
     now_s = _iso(_now())
     with _db() as c:
         c.execute(
@@ -187,7 +193,7 @@ def save_notify_config(payload):
 
 def _send_notify_email(cfg, subject, text):
     host = (cfg.get("smtp_host") or "").strip()
-    to_list = [x.strip() for x in str(cfg.get("smtp_to") or "").replace(";", ",").split(",") if x.strip()]
+    to_list = _parse_recipients(cfg.get("smtp_to"))
     if not host or not to_list:
         raise BackupError("SMTP 通知未配置")
     sender = (cfg.get("smtp_from") or cfg.get("smtp_username") or "").strip()
