@@ -190,7 +190,7 @@ docker run --rm \
   vaultwarden-admin:test -m unittest discover -s tests -v
 ```
 
-45 `unittest` tests cover encryption/decryption, archive safety, offline decryption, sessions and rate limiting, multi-admin roles and permissions, restore state reconciliation, 2FA challenges, audit logging, scheduled backup history, chunked uploads, notifications and system SMTP reuse, scheduler leases, config key migration, upload verification/retry, and WebDAV HEAD fallback.
+47 `unittest` tests cover encryption/decryption, archive safety, offline decryption, sessions and rate limiting, multi-admin roles and permissions, restore state reconciliation, 2FA challenges, audit logging, scheduled backup history, chunked uploads, notifications and system SMTP reuse, scheduler leases, config key migration, upload verification/retry, and WebDAV identity size checks plus PROPFIND fallback.
 
 ## API overview
 
@@ -202,7 +202,7 @@ Endpoints live under `BASE_PATH + "/api/"` and require the session cookie except
 - Backup / restore targets **SQLite**; `db` / `full` backups do not apply to external MySQL / PostgreSQL.
 - Keep `gunicorn -w 1`; multi-worker deployments have SQLite lease protection, but single-worker is the intended default.
 - Chinese settings labels come from a built-in mapping; new Vaultwarden fields fall back to official English labels until mapped.
-- WebDAV has been verified against several real providers (including `HEAD` returning `Content-Length: 0`); the S3 code path has been verified against a local S3-compatible service, but not yet against a real public-cloud S3 account.
+- WebDAV has been verified against several real providers (including `HEAD` returning `Content-Length: 0` and Apache compressed responses without a length; it uses `Accept-Encoding: identity` and a `PROPFIND getcontentlength` fallback); the S3 code path has been verified against a local S3-compatible service, but not yet against a real public-cloud S3 account.
 - One-click restore requires host root and systemd; without the helper, the console, backups, downloads, and offline decryption still work.
 - Admin roles are determined solely by the order of `ADMIN_EMAIL` in `.env`; the console does not manage admins.
 

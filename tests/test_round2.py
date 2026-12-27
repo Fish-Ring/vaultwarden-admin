@@ -109,10 +109,50 @@ class BackupRound2Test(_BackupIsolatedTest):
         head = mock.Mock(status_code=200, headers={"Content-Length": "0"})
         rng = mock.Mock(status_code=206, headers={"Content-Range": "bytes 0-0/123", "Content-Length": "1"})
         rng.close = mock.Mock()
-        with mock.patch.object(destinations.requests, "head", return_value=head), \
+        with mock.patch.object(destinations.requests, "head", return_value=head) as head_mock, \
              mock.patch.object(destinations.requests, "get", return_value=rng) as get_mock:
             self.assertTrue(backup.verify_remote_upload(row, "x.bin", "https://dav.example.test/backup/x.bin", 123))
-        self.assertEqual(get_mock.call_args.kwargs.get("headers"), {"Range": "bytes=0-0"})
+        self.assertEqual(head_mock.call_args.kwargs.get("headers"), {"Accept-Encoding": "identity"})
+        self.assertEqual(get_mock.call_args.kwargs.get("headers"), {"Range": "bytes=0-0", "Accept-Encoding": "identity"})
+
+    def test_webdav_remote_size_uses_identity_encoding(self):
+        from backup_core import destinations
+        dest = backup.save_destination({
+            "name": "infini", "type": "webdav",
+            "config": {"url": "https://dav.example.test", "username": "u", "password": "p", "directory": "backup"},
+        })
+        row = backup.get_destination_row(dest["id"])
+        head = mock.Mock(status_code=200, headers={"Content-Length": "71471"})
+        with mock.patch.object(destinations.requests, "head", return_value=head) as head_mock, \
+             mock.patch.object(destinations.requests, "get") as get_mock:
+            self.assertTrue(backup.verify_remote_upload(row, "x.enc", "https://dav.example.test/backup/x.enc", 71471))
+        self.assertEqual(head_mock.call_args.kwargs.get("headers"), {"Accept-Encoding": "identity"})
+        get_mock.assert_not_called()
+
+    def test_webdav_remote_size_falls_back_to_propfind(self):
+        from backup_core import destinations
+        dest = backup.save_destination({
+            "name": "apache-webdav", "type": "webdav",
+            "config": {"url": "https://dav.example.test", "username": "u", "password": "p", "directory": "backup"},
+        })
+        row = backup.get_destination_row(dest["id"])
+        head = mock.Mock(status_code=200, headers={"Transfer-Encoding": "chunked"})
+        rng = mock.Mock(status_code=200, headers={"Transfer-Encoding": "chunked"})
+        rng.close = mock.Mock()
+        prop = mock.Mock(status_code=207, content=(
+            b'<?xml version="1.0" encoding="utf-8"?>'
+            b'<D:multistatus xmlns:D="DAV:" xmlns:lp1="DAV:"><D:response><D:propstat><D:prop>'
+            b'<lp1:getcontentlength>71471</lp1:getcontentlength>'
+            b'</D:prop></D:propstat></D:response></D:multistatus>'
+        ))
+        prop.close = mock.Mock()
+        with mock.patch.object(destinations.requests, "head", return_value=head), \
+             mock.patch.object(destinations.requests, "get", return_value=rng), \
+             mock.patch.object(destinations.requests, "request", return_value=prop) as req_mock:
+            self.assertTrue(backup.verify_remote_upload(row, "x.enc", "https://dav.example.test/backup/x.enc", 71471))
+        self.assertEqual(req_mock.call_args.args[0], "PROPFIND")
+        self.assertEqual(req_mock.call_args.kwargs["headers"].get("Depth"), "0")
+        self.assertEqual(req_mock.call_args.kwargs["headers"].get("Accept-Encoding"), "identity")
 
     def test_notify_config_public_mask_and_email_send(self):
         pub = backup.save_notify_config({

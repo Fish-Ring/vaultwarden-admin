@@ -4,6 +4,7 @@ import os
 import shutil
 import time
 import uuid
+import xml.etree.ElementTree as ET
 from urllib.parse import quote, urlparse
 import requests
 from . import base
@@ -447,11 +448,46 @@ def upload_file_to_destination(dest_row, filename, file_path):
     raise BackupError("不支持的存储类型")
 
 
+def _webdav_propfind_size(cfg, url):
+    body = (
+        '<?xml version="1.0" encoding="utf-8"?>'
+        '<d:propfind xmlns:d="DAV:"><d:prop><d:getcontentlength/></d:prop></d:propfind>'
+    )
+    r = requests.request(
+        "PROPFIND", url, auth=_webdav_auth(cfg),
+        verify=bool(cfg.get("verify_tls", True)),
+        headers={
+            "Depth": "0", "Content-Type": "application/xml; charset=utf-8",
+            # 避免 Apache mod_deflate 对 XML 响应压缩后丢失长度信息
+            "Accept-Encoding": "identity",
+        },
+        data=body, timeout=(10, 30),
+    )
+    try:
+        if r.status_code != 207:
+            return None
+        root = ET.fromstring(r.content)
+        for el in root.iter():
+            if el.tag.rsplit("}", 1)[-1].lower() == "getcontentlength":
+                txt = (el.text or "").strip()
+                if txt.isdigit():
+                    return int(txt)
+    except ET.ParseError:
+        return None
+    finally:
+        r.close()
+    return None
+
+
 def _webdav_remote_size(cfg, url):
+    # InfiniCLOUD 等 Apache WebDAV 会对默认请求做 gzip 传输压缩：
+    # HEAD 不返回 Content-Length，Range GET 也会变成 200 chunked 且无 Content-Range。
+    # 显式要求 identity 后可拿到真实长度；仍不可用时用 PROPFIND 的 getcontentlength 兜底。
+    identity = {"Accept-Encoding": "identity"}
     try:
         r = requests.head(
             url, auth=_webdav_auth(cfg), verify=bool(cfg.get("verify_tls", True)),
-            timeout=(10, 30), allow_redirects=True,
+            headers=identity, timeout=(10, 30), allow_redirects=True,
         )
         if r.status_code == 200:
             cl = (r.headers.get("Content-Length") or "").strip()
@@ -461,7 +497,7 @@ def _webdav_remote_size(cfg, url):
                 return int(cl)
         r = requests.get(
             url, auth=_webdav_auth(cfg), verify=bool(cfg.get("verify_tls", True)),
-            headers={"Range": "bytes=0-0"}, timeout=(10, 30), stream=True,
+            headers={"Range": "bytes=0-0", "Accept-Encoding": "identity"}, timeout=(10, 30), stream=True,
         )
         try:
             if r.status_code not in (200, 206):
@@ -476,6 +512,9 @@ def _webdav_remote_size(cfg, url):
                 return int(cl)
         finally:
             r.close()
+        prop_size = _webdav_propfind_size(cfg, url)
+        if prop_size is not None:
+            return prop_size
     except requests.RequestException as e:
         raise BackupError(f"WebDAV 校验失败：{e}")
     raise BackupError("WebDAV 校验失败：远端未返回文件大小")

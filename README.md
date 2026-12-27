@@ -190,7 +190,7 @@ docker run --rm \
   vaultwarden-admin:test -m unittest discover -s tests -v
 ```
 
-共 45 项 `unittest`，覆盖加密解密、归档安全、离线解密、会话与限流、多管理员角色与权限、恢复状态协调、2FA challenge、审计日志、定时备份记录、分块上传、通知与系统 SMTP 复用、调度租约、配置密钥迁移、上传校验重试与 WebDAV HEAD 回退等。
+共 47 项 `unittest`，覆盖加密解密、归档安全、离线解密、会话与限流、多管理员角色与权限、恢复状态协调、2FA challenge、审计日志、定时备份记录、分块上传、通知与系统 SMTP 复用、调度租约、配置密钥迁移、上传校验重试、WebDAV identity 长度校验与 PROPFIND 回退等。
 
 ## API 概览
 
@@ -202,7 +202,7 @@ docker run --rm \
 - 备份 / 恢复面向 **SQLite**；外部 MySQL / PostgreSQL 不适用 `db` / `full` 备份。
 - 建议保持 `gunicorn -w 1`；多 worker 虽有 SQLite 租约保护，但单 worker 是设计默认。
 - 中文设置标签来自内置映射；Vaultwarden 新增字段若未收录会回退显示官方英文标签。
-- WebDAV 已对多个真实服务验证（含 `HEAD` 返回 `Content-Length: 0` 的兼容）；S3 已通过本地 S3 兼容服务验证代码路径，尚未连接真实公有云 S3 集成测试。
+- WebDAV 已对多个真实服务验证（含 `HEAD` 返回 `Content-Length: 0`、Apache 压缩响应不返回长度等情况，支持 `Accept-Encoding: identity` 与 `PROPFIND getcontentlength` 回退）；S3 已通过本地 S3 兼容服务验证代码路径，尚未连接真实公有云 S3 集成测试。
 - 后台一键恢复需要宿主机 root 权限和 systemd；不安装恢复助手时仍可使用管理后台、备份、下载和离线解密。
 - 管理员角色只由 `.env` 的 `ADMIN_EMAIL` 顺序决定，后台不提供管理员增删改界面。
 
