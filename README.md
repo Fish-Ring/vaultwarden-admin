@@ -171,7 +171,7 @@ docker run --rm \
   vaultwarden-admin:test -m unittest discover -s tests -v
 ```
 
-共 37 项 `unittest`，覆盖加密解密、归档安全、离线解密、会话与限流、多管理员白名单、恢复状态协调、2FA challenge、审计日志、分块上传、通知与系统 SMTP 复用、调度租约、配置密钥迁移、上传校验重试与 WebDAV HEAD 回退等。
+共 38 项 `unittest`，覆盖加密解密、归档安全、离线解密、会话与限流、多管理员白名单、恢复状态协调、2FA challenge、审计日志、定时备份记录、分块上传、通知与系统 SMTP 复用、调度租约、配置密钥迁移、上传校验重试与 WebDAV HEAD 回退等。
 
 ## API 概览
 

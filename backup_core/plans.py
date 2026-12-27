@@ -280,12 +280,12 @@ def run_backup(payload):
     started = time.time()
     kind_prefix = "vaultwarden-full-" if backup_type == "full" else "vaultwarden-db-"
     kind_ext = ".tar.gz" if backup_type == "full" else ".sqlite3"
-    base = kind_prefix + now.strftime("%Y%m%d-%H%M%S")
+    file_stem = kind_prefix + now.strftime("%Y%m%d-%H%M%S")
     suffix = kind_ext + (".enc" if encrypt else "")
-    file_name = base + suffix
+    file_name = file_stem + suffix
     with _db() as c:
         if c.execute("SELECT 1 FROM runs WHERE file_name=?", (file_name,)).fetchone():
-            file_name = base + "-" + uuid.uuid4().hex[:4] + suffix
+            file_name = file_stem + "-" + uuid.uuid4().hex[:4] + suffix
     run_id = None
     tmp_paths = []
     try:

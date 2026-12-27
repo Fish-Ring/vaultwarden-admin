@@ -249,6 +249,33 @@ class BackupRound2Test(_BackupIsolatedTest):
         self.assertTrue(backup._claim_due_plan(pid, past))
         self.assertFalse(backup._claim_due_plan(pid, past))
 
+    def test_scheduled_run_backup_records_history(self):
+        src_db = os.path.join(self.tmp, "vw.sqlite3")
+        with sqlite3.connect(src_db) as c:
+            c.execute("CREATE TABLE users (id TEXT PRIMARY KEY)")
+            c.execute("CREATE TABLE ciphers (id TEXT PRIMARY KEY)")
+        dest_dir = os.path.join(backup_base.LOCAL_ROOT, "store")
+        dest = backup.save_destination({
+            "name": "L", "type": "local", "config": {"directory": dest_dir},
+        })
+        now_s = backup._iso(backup._now())
+        with backup._db() as c:
+            cur = c.execute(
+                "INSERT INTO plans (name, enabled, backup_type, frequency, time_of_day, weekday, interval_hours, encrypt, targets_json, retain_count, retain_days, next_run_at, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                ("auto", 1, "db", "daily", "03:30", 0, 24, 0, "[" + str(dest["id"]) + "]", 14, 0, now_s, now_s, now_s),
+            )
+            pid = cur.lastrowid
+        from backup_core import plans as backup_plans
+        with mock.patch.object(backup_base, "DB_PATH", src_db), \
+             mock.patch.object(backup_plans, "notify_backup_result"):
+            run = backup.run_backup({"plan_id": pid, "trigger": "schedule"})
+        self.assertEqual(run["trigger"], "schedule")
+        self.assertEqual(run["status"], "success")
+        self.assertTrue(any(r["id"] == run["id"] for r in backup.list_runs()))
+        plan = backup.get_plan_row(pid)
+        self.assertTrue(plan["last_run_at"])
+        self.assertTrue(os.path.exists(os.path.join(dest_dir, run["file_name"])))
+
     def test_chunk_upload_session_assembles_and_cleans(self):
         data = b"a" * (1024 * 1024) + b"tail"
         with mock.patch.object(backup_base, "UPLOAD_CHUNK_BYTES", 1024 * 1024):

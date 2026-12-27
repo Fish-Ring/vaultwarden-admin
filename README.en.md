@@ -171,7 +171,7 @@ docker run --rm \
   vaultwarden-admin:test -m unittest discover -s tests -v
 ```
 
-37 `unittest` tests cover encryption/decryption, archive safety, offline decryption, sessions and rate limiting, multiple admin allowlist entries, restore state reconciliation, 2FA challenges, audit logging, chunked uploads, notifications and system SMTP reuse, scheduler leases, config key migration, upload verification/retry, and WebDAV HEAD fallback.
+38 `unittest` tests cover encryption/decryption, archive safety, offline decryption, sessions and rate limiting, multiple admin allowlist entries, restore state reconciliation, 2FA challenges, audit logging, scheduled backup history, chunked uploads, notifications and system SMTP reuse, scheduler leases, config key migration, upload verification/retry, and WebDAV HEAD fallback.
 
 ## API overview
 
